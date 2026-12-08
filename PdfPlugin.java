@@ -1,0 +1,649 @@
+package de.foxpdf.app;
+
+import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.Environment;
+import android.os.ParcelFileDescriptor;
+import android.print.PageRange;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintDocumentInfo;
+import android.print.PrintManager;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.util.Base64;
+
+import androidx.activity.result.ActivityResult;
+import androidx.core.content.FileProvider;
+
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+import org.json.JSONArray;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.util.ArrayList;
+
+// Fox PDF: PDFs oeffnen, speichern, ueberschreiben, teilen und drucken.
+@CapacitorPlugin(name = "FoxPdf")
+public class PdfPlugin extends Plugin {
+
+    private static final String FOLDER = "Fox PDF";
+    private JSArray pending = null;
+
+    // ---------- Start / Teilen an Fox PDF ----------
+    @Override
+    public void load() {
+        cleanup(new File(getContext().getCacheDir(), "open"));
+        cleanup(new File(getContext().getCacheDir(), "out"));
+        Activity a = getActivity();
+        if (a != null) {
+            JSArray f = filesOf(a.getIntent());
+            if (f.length() > 0) {
+                pending = f;
+            }
+        }
+    }
+
+    private void cleanup(File dir) {
+        try {
+            File[] l = dir.listFiles();
+            if (l == null) {
+                return;
+            }
+            long old = System.currentTimeMillis() - 2L * 24 * 3600 * 1000;
+            for (File f : l) {
+                if (f.lastModified() < old) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+        } catch (Exception e) {
+            // egal
+        }
+    }
+
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        super.handleOnNewIntent(intent);
+        JSArray f = filesOf(intent);
+        if (f.length() > 0) {
+            pending = f;
+            JSObject o = new JSObject();
+            o.put("n", f.length());
+            notifyListeners("shared", o, true);
+        }
+    }
+
+    @PluginMethod
+    public void getShared(PluginCall call) {
+        JSObject o = new JSObject();
+        o.put("files", pending == null ? new JSArray() : pending);
+        pending = null;
+        call.resolve(o);
+    }
+
+    private JSArray filesOf(Intent i) {
+        JSArray out = new JSArray();
+        if (i == null) {
+            return out;
+        }
+        String act = i.getAction();
+        ArrayList<Uri> uris = new ArrayList<>();
+        try {
+            if (Intent.ACTION_SEND.equals(act)) {
+                Uri u = i.getParcelableExtra(Intent.EXTRA_STREAM);
+                if (u != null) {
+                    uris.add(u);
+                }
+            } else if (Intent.ACTION_SEND_MULTIPLE.equals(act)) {
+                ArrayList<Uri> l = i.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                if (l != null) {
+                    uris.addAll(l);
+                }
+            } else if ((Intent.ACTION_VIEW.equals(act) || Intent.ACTION_EDIT.equals(act)) && i.getData() != null) {
+                uris.add(i.getData());
+            }
+        } catch (Exception e) {
+            // ignorieren
+        }
+        if (uris.isEmpty()) {
+            return out;
+        }
+        i.setAction(Intent.ACTION_MAIN); // nur einmal verarbeiten
+        boolean view = Intent.ACTION_VIEW.equals(act) || Intent.ACTION_EDIT.equals(act);
+        for (Uri u : uris) {
+            if (out.length() >= 40) {
+                break;
+            }
+            try {
+                out.put(copyIn(u, view && canWrite(u, i.getFlags())));
+            } catch (Exception e) {
+                // Datei ueberspringen
+            }
+        }
+        return out;
+    }
+
+    // ---------- Hilfen ----------
+    private static String clean(String name) {
+        String n = name == null ? "datei" : name.replaceAll("[\\\\/:*?\"<>|\\n\\r]", "_").trim();
+        return n.isEmpty() ? "datei" : n;
+    }
+
+    private String nameOf(Uri u) {
+        String name = null;
+        try (Cursor c = getContext().getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                name = c.getString(0);
+            }
+        } catch (Exception e) {
+            // weiter unten
+        }
+        if (name == null || name.isEmpty()) {
+            name = u.getLastPathSegment();
+        }
+        if (name == null || name.isEmpty()) {
+            name = "Dokument.pdf";
+        }
+        int s = name.lastIndexOf('/');
+        if (s >= 0) {
+            name = name.substring(s + 1);
+        }
+        return name;
+    }
+
+    private boolean canWrite(Uri u, int flags) {
+        if ((flags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0) {
+            return false;
+        }
+        try (Cursor c = getContext().getContentResolver().query(u, new String[]{DocumentsContract.Document.COLUMN_FLAGS}, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                return (c.getInt(0) & DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0;
+            }
+        } catch (Exception e) {
+            // keine Dokument-Uri: Schreibrecht wurde aber erteilt
+        }
+        return true;
+    }
+
+    // Kopiert eine Datei in den Zwischenspeicher, damit die Oberflaeche sie schnell lesen kann.
+    private JSObject copyIn(Uri u, boolean writable) throws Exception {
+        ContentResolver cr = getContext().getContentResolver();
+        String name = nameOf(u);
+        String mime = cr.getType(u);
+        if (mime == null) {
+            String l = name.toLowerCase();
+            mime = l.endsWith(".pdf") ? "application/pdf" : (l.endsWith(".png") ? "image/png" : "image/jpeg");
+        }
+        File dir = new File(getContext().getCacheDir(), "open");
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new Exception("Zwischenspeicher nicht beschreibbar");
+        }
+        File f = new File(dir, System.currentTimeMillis() + "-" + Math.abs(u.hashCode() % 10000) + "-" + clean(name));
+        long size = 0;
+        try (InputStream in = cr.openInputStream(u); OutputStream o = new FileOutputStream(f)) {
+            if (in == null) {
+                throw new Exception("Datei nicht lesbar");
+            }
+            byte[] buf = new byte[131072];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                o.write(buf, 0, n);
+                size += n;
+            }
+        }
+        JSObject r = new JSObject();
+        r.put("path", f.getAbsolutePath());
+        r.put("name", name);
+        r.put("type", mime);
+        r.put("size", size);
+        r.put("uri", u.toString());
+        r.put("canWrite", writable);
+        return r;
+    }
+
+    // Nur Dateien im eigenen Zwischenspeicher duerfen gelesen/weitergegeben werden.
+    private File own(String path) throws Exception {
+        if (path == null || path.isEmpty()) {
+            throw new Exception("Keine Datei");
+        }
+        if (path.startsWith("file://")) {
+            path = Uri.parse(path).getPath();
+        }
+        File f = new File(path).getCanonicalFile();
+        String root = getContext().getCacheDir().getCanonicalPath();
+        if (!f.getPath().startsWith(root)) {
+            throw new Exception("Datei nicht erlaubt");
+        }
+        if (!f.exists()) {
+            throw new Exception("Datei nicht gefunden");
+        }
+        return f;
+    }
+
+    private static void copy(InputStream in, OutputStream o) throws Exception {
+        byte[] buf = new byte[131072];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            o.write(buf, 0, n);
+        }
+    }
+
+    private static String err(Exception e, String def) {
+        return e.getMessage() == null ? def : e.getMessage();
+    }
+
+    // ---------- Oeffnen ueber den Android-Dateiauswahl-Dialog ----------
+    @PluginMethod
+    public void pick(PluginCall call) {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        String mime = call.getString("mime", "application/pdf");
+        i.setType(mime);
+        if ("image/*".equals(mime)) {
+            i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*"});
+        }
+        if (Boolean.TRUE.equals(call.getBoolean("multiple", false))) {
+            i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(call, i, "pickDone");
+        } catch (Exception e) {
+            call.reject("Dateiauswahl nicht verfuegbar");
+        }
+    }
+
+    @ActivityCallback
+    private void pickDone(PluginCall call, ActivityResult result) {
+        if (call == null) {
+            return;
+        }
+        Intent data = result.getData();
+        if (result.getResultCode() != Activity.RESULT_OK || data == null) {
+            JSObject r = new JSObject();
+            r.put("files", new JSArray());
+            call.resolve(r);
+            return;
+        }
+        final ArrayList<Uri> uris = new ArrayList<>();
+        if (data.getClipData() != null) {
+            for (int k = 0; k < data.getClipData().getItemCount(); k++) {
+                uris.add(data.getClipData().getItemAt(k).getUri());
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        final int flags = data.getFlags();
+        new Thread(() -> {
+            JSArray out = new JSArray();
+            for (Uri u : uris) {
+                try {
+                    boolean w = false;
+                    try {
+                        int take = flags & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                        getContext().getContentResolver().takePersistableUriPermission(u, take);
+                        w = canWrite(u, flags);
+                    } catch (Exception e) {
+                        // ohne dauerhafte Freigabe nur lesen
+                    }
+                    out.put(copyIn(u, w));
+                } catch (Exception e) {
+                    // ueberspringen
+                }
+            }
+            JSObject r = new JSObject();
+            r.put("files", out);
+            call.resolve(r);
+        }).start();
+    }
+
+    // Ersatzweg zum Lesen, falls die WebView die Datei nicht direkt laden kann.
+    @PluginMethod
+    public void readChunk(PluginCall call) {
+        try {
+            File f = own(call.getString("path"));
+            long off = call.getLong("offset", 0L);
+            int len = call.getInt("length", 1048576);
+            try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
+                long total = raf.length();
+                int n = (int) Math.max(0, Math.min(len, total - off));
+                byte[] b = new byte[n];
+                raf.seek(off);
+                raf.readFully(b);
+                JSObject r = new JSObject();
+                r.put("data", Base64.encodeToString(b, Base64.NO_WRAP));
+                r.put("total", total);
+                r.put("eof", off + n >= total);
+                call.resolve(r);
+            }
+        } catch (Exception e) {
+            call.reject(err(e, "Lesen fehlgeschlagen"));
+        }
+    }
+
+    // ---------- Fertige Datei von der Oberflaeche uebernehmen (stueckweise) ----------
+    @PluginMethod
+    public void tmpWrite(PluginCall call) {
+        try {
+            File dir = new File(getContext().getCacheDir(), "out");
+            if (!dir.exists() && !dir.mkdirs()) {
+                throw new Exception("Zwischenspeicher nicht beschreibbar");
+            }
+            File f = new File(dir, clean(call.getString("name", "datei.pdf")));
+            boolean append = Boolean.TRUE.equals(call.getBoolean("append", false));
+            byte[] b = Base64.decode(call.getString("data", ""), Base64.DEFAULT);
+            try (FileOutputStream o = new FileOutputStream(f, append)) {
+                o.write(b);
+            }
+            JSObject r = new JSObject();
+            r.put("path", f.getAbsolutePath());
+            r.put("size", f.length());
+            call.resolve(r);
+        } catch (Exception e) {
+            call.reject(err(e, "Schreiben fehlgeschlagen"));
+        }
+    }
+
+    // ---------- Speichern in Download/Fox PDF (oder Bilder/Fox PDF) ----------
+    @PluginMethod
+    public void saveDownload(PluginCall call) {
+        final String name = clean(call.getString("name", "Dokument.pdf"));
+        final String mime = call.getString("mime", "application/pdf");
+        final boolean pics = "Pictures".equals(call.getString("dir", "Download"));
+        final String sub = call.getString("folder", "");
+        final String path = call.getString("path");
+        new Thread(() -> {
+            try {
+                File src = own(path);
+                String base = pics ? Environment.DIRECTORY_PICTURES : Environment.DIRECTORY_DOWNLOADS;
+                String rel = FOLDER + (sub == null || sub.isEmpty() ? "" : "/" + clean(sub));
+                JSObject r = new JSObject();
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ContentResolver cr = getContext().getContentResolver();
+                    ContentValues v = new ContentValues();
+                    v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                    v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                    v.put(MediaStore.MediaColumns.RELATIVE_PATH, base + "/" + rel);
+                    v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                    Uri coll = pics ? MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                            : MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                    Uri uri = cr.insert(coll, v);
+                    if (uri == null) {
+                        throw new Exception("Android hat das Speichern abgelehnt");
+                    }
+                    try (InputStream in = new FileInputStream(src); OutputStream o = cr.openOutputStream(uri)) {
+                        if (o == null) {
+                            throw new Exception("Datei nicht beschreibbar");
+                        }
+                        copy(in, o);
+                    }
+                    v.clear();
+                    v.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                    cr.update(uri, v, null, null);
+                    r.put("uri", uri.toString());
+                    r.put("name", nameOf(uri));
+                } else {
+                    File dir = new File(Environment.getExternalStoragePublicDirectory(base), rel);
+                    if (!dir.exists() && !dir.mkdirs()) {
+                        throw new Exception("Ordner nicht anlegbar (Speicher-Berechtigung?)");
+                    }
+                    File f = new File(dir, name);
+                    int k = 2;
+                    while (f.exists()) {
+                        int dot = name.lastIndexOf('.');
+                        f = new File(dir, (dot > 0 ? name.substring(0, dot) : name) + " (" + k++ + ")" + (dot > 0 ? name.substring(dot) : ""));
+                    }
+                    try (InputStream in = new FileInputStream(src); FileOutputStream o = new FileOutputStream(f)) {
+                        copy(in, o);
+                    }
+                    r.put("uri", Uri.fromFile(f).toString());
+                    r.put("name", f.getName());
+                }
+                r.put("folder", (pics ? "Bilder" : "Download") + " › " + rel.replace("/", " › "));
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject(err(e, "Speichern fehlgeschlagen"));
+            }
+        }).start();
+    }
+
+    // ---------- Original ueberschreiben ----------
+    @PluginMethod
+    public void saveUri(PluginCall call) {
+        final String path = call.getString("path");
+        final String uri = call.getString("uri", "");
+        new Thread(() -> {
+            try {
+                File src = own(path);
+                Uri u = Uri.parse(uri);
+                OutputStream o = null;
+                try {
+                    o = getContext().getContentResolver().openOutputStream(u, "wt");
+                } catch (Exception e) {
+                    // manche Anbieter kennen "wt" nicht
+                }
+                if (o == null) {
+                    o = getContext().getContentResolver().openOutputStream(u, "w");
+                }
+                if (o == null) {
+                    throw new Exception("Original nicht beschreibbar");
+                }
+                try (InputStream in = new FileInputStream(src); OutputStream out = o) {
+                    copy(in, out);
+                }
+                call.resolve();
+            } catch (SecurityException e) {
+                call.reject("Keine Schreibrechte mehr fuer das Original. Bitte als Kopie speichern.");
+            } catch (Exception e) {
+                call.reject(err(e, "Ueberschreiben fehlgeschlagen"));
+            }
+        }).start();
+    }
+
+    // ---------- Speichern unter (Ort selbst waehlen) ----------
+    @PluginMethod
+    public void saveAs(PluginCall call) {
+        try {
+            own(call.getString("path"));
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType(call.getString("mime", "application/pdf"));
+            i.putExtra(Intent.EXTRA_TITLE, clean(call.getString("name", "Dokument.pdf")));
+            startActivityForResult(call, i, "saveAsDone");
+        } catch (Exception e) {
+            call.reject(err(e, "Speichern unter nicht moeglich"));
+        }
+    }
+
+    @ActivityCallback
+    private void saveAsDone(PluginCall call, ActivityResult result) {
+        if (call == null) {
+            return;
+        }
+        Intent data = result.getData();
+        if (result.getResultCode() != Activity.RESULT_OK || data == null || data.getData() == null) {
+            call.reject("abgebrochen");
+            return;
+        }
+        final Uri u = data.getData();
+        final String path = call.getString("path");
+        new Thread(() -> {
+            try {
+                File src = own(path);
+                try (InputStream in = new FileInputStream(src); OutputStream o = getContext().getContentResolver().openOutputStream(u, "w")) {
+                    if (o == null) {
+                        throw new Exception("Ziel nicht beschreibbar");
+                    }
+                    copy(in, o);
+                }
+                boolean w = false;
+                try {
+                    getContext().getContentResolver().takePersistableUriPermission(u,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    w = true;
+                } catch (Exception e) {
+                    // nicht dauerhaft
+                }
+                JSObject r = new JSObject();
+                r.put("uri", u.toString());
+                r.put("name", nameOf(u));
+                r.put("canWrite", w);
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject(err(e, "Speichern fehlgeschlagen"));
+            }
+        }).start();
+    }
+
+    // ---------- Drucken ueber den Android-Druckdienst ----------
+    @PluginMethod
+    public void print(PluginCall call) {
+        final File f;
+        try {
+            f = own(call.getString("path"));
+        } catch (Exception e) {
+            call.reject(err(e, "Datei fehlt"));
+            return;
+        }
+        final String name = clean(call.getString("name", "Dokument.pdf"));
+        final int pages = call.getInt("pages", 0);
+        final Activity act = getActivity();
+        if (act == null) {
+            call.reject("App nicht bereit");
+            return;
+        }
+        act.runOnUiThread(() -> {
+            try {
+                PrintManager pm = (PrintManager) act.getSystemService(Context.PRINT_SERVICE);
+                if (pm == null) {
+                    call.reject("Kein Druckdienst auf diesem Handy");
+                    return;
+                }
+                PrintDocumentAdapter ad = new PrintDocumentAdapter() {
+                    @Override
+                    public void onLayout(PrintAttributes oldA, PrintAttributes newA, CancellationSignal cs,
+                                         LayoutResultCallback cb, Bundle extras) {
+                        if (cs.isCanceled()) {
+                            cb.onLayoutCancelled();
+                            return;
+                        }
+                        PrintDocumentInfo info = new PrintDocumentInfo.Builder(name)
+                                .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                                .setPageCount(pages > 0 ? pages : PrintDocumentInfo.PAGE_COUNT_UNKNOWN)
+                                .build();
+                        cb.onLayoutFinished(info, true);
+                    }
+
+                    @Override
+                    public void onWrite(PageRange[] ranges, ParcelFileDescriptor dest, CancellationSignal cs,
+                                        WriteResultCallback cb) {
+                        try (InputStream in = new FileInputStream(f);
+                             OutputStream o = new FileOutputStream(dest.getFileDescriptor())) {
+                            copy(in, o);
+                            if (cs.isCanceled()) {
+                                cb.onWriteCancelled();
+                            } else {
+                                cb.onWriteFinished(new PageRange[]{PageRange.ALL_PAGES});
+                            }
+                        } catch (Exception e) {
+                            cb.onWriteFailed(err(e, "Druckdatei fehlerhaft"));
+                        }
+                    }
+                };
+                PrintAttributes attrs = new PrintAttributes.Builder()
+                        .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                        .build();
+                pm.print(name, ad, attrs);
+                call.resolve();
+            } catch (Exception e) {
+                call.reject(err(e, "Drucken fehlgeschlagen"));
+            }
+        });
+    }
+
+    // ---------- Teilen (WhatsApp, Mail, Drive ...) ----------
+    @PluginMethod
+    public void share(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            String mime = call.getString("mime", "application/pdf");
+            ArrayList<Uri> uris = new ArrayList<>();
+            JSONArray l = call.getArray("paths", new JSArray());
+            for (int k = 0; k < l.length(); k++) {
+                uris.add(FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".foxupdate", own(l.getString(k))));
+            }
+            String one = call.getString("path", "");
+            if (one != null && !one.isEmpty()) {
+                uris.add(FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".foxupdate", own(one)));
+            }
+            if (uris.isEmpty()) {
+                throw new Exception("Nichts zum Teilen");
+            }
+            Intent i;
+            if (uris.size() == 1) {
+                i = new Intent(Intent.ACTION_SEND);
+                i.putExtra(Intent.EXTRA_STREAM, uris.get(0));
+                i.setClipData(android.content.ClipData.newRawUri("", uris.get(0)));
+            } else {
+                i = new Intent(Intent.ACTION_SEND_MULTIPLE);
+                i.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+                android.content.ClipData cd = android.content.ClipData.newRawUri("", uris.get(0));
+                for (int k = 1; k < uris.size(); k++) {
+                    cd.addItem(new android.content.ClipData.Item(uris.get(k)));
+                }
+                i.setClipData(cd);
+            }
+            i.setType(mime);
+            String subject = call.getString("subject", "");
+            if (subject != null && !subject.isEmpty()) {
+                i.putExtra(Intent.EXTRA_SUBJECT, subject);
+            }
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent ch = Intent.createChooser(i, "Senden mit");
+            ch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getActivity().startActivity(ch);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(err(e, "Teilen fehlgeschlagen"));
+        }
+    }
+
+    // ---------- Mit anderer App oeffnen ----------
+    @PluginMethod
+    public void openWith(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            Uri u = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".foxupdate", own(call.getString("path")));
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(u, call.getString("mime", "application/pdf"));
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent ch = Intent.createChooser(i, "Oeffnen mit");
+            ch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getActivity().startActivity(ch);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(err(e, "Keine passende App gefunden"));
+        }
+    }
+}

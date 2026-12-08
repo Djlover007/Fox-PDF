@@ -1,0 +1,6 @@
+{
+  "appId": "de.foxpdf.app",
+  "appName": "Fox PDF",
+  "webDir": "www",
+  "android": { "backgroundColor": "#f7f5f2" }
+}
