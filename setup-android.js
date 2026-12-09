@@ -53,7 +53,8 @@ if (!xml.includes('<queries>')) {
 // Nur einmal offen: geoeffnete/geteilte PDFs kommen in dieselbe App
 xml = xml.replace(/(<activity[^>]*?android:name="\.MainActivity"[^>]*?)android:launchMode="[^"]*"/, '$1android:launchMode="singleTask"');
 if (!/android:launchMode="singleTask"/.test(xml)) xml = xml.replace(/(<activity[^>]*?android:name="\.MainActivity")/, '$1\n            android:launchMode="singleTask"');
-if (!xml.includes('android.intent.action.SEND')) {
+// Eigene Markierung pruefen – das <queries>-Feld oben enthaelt auch "SEND"
+if (!xml.includes('android.intent.action.SEND_MULTIPLE')) {
   const xml2 = xml.replace(/(<activity[^>]*?android:name="\.MainActivity"[\s\S]*?)(<\/activity>)/,
     '$1    <intent-filter>\n' +
     '                <action android:name="android.intent.action.VIEW" />\n' +
@@ -74,6 +75,9 @@ if (!xml.includes('android.intent.action.SEND')) {
   if (xml2 === xml) fail('MainActivity im Manifest nicht gefunden');
   xml = xml2;
   console.log('Oeffnen mit / Teilen eingetragen');
+}
+if (!/<intent-filter>[\s\S]*?android\.intent\.action\.VIEW[\s\S]*?application\/pdf[\s\S]*?<\/intent-filter>/.test(xml) || !xml.includes('android.intent.action.SEND_MULTIPLE')) {
+  fail('Oeffnen mit / Teilen fehlt im Manifest');
 }
 if (!xml.includes('foxupdate')) {
   xml = xml.replace('</application>',
