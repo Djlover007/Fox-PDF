@@ -141,16 +141,22 @@ function overlaySvg(p,anns){var R=Rof(p);return (anns||p.anns).map(function(a){r
 /* ---------- Dokument laden ---------- */
 function askPassword(name,wrong){return new Promise(function(res){
   var done=false;
-  openSheet('<h3>PDF ist geschützt</h3><p class="hint">'+esc(name)+(wrong?' – <b style="color:var(--bad)">Passwort falsch</b>':'')+'</p><label class="fl"><span>Passwort</span><input type="password" id="pwIn" autocomplete="off"></label><button class="btn pri wide" id="pwOk">Öffnen</button>',function(){if(!done){done=true;res(null);}});
+  var canSave=!!(plug('FoxPdf')&&plug('FoxPdf').pwSave);
+  openSheet('<h3>PDF ist geschützt</h3><p class="hint">'+esc(name)+(wrong?' – <b style="color:var(--bad)">Passwort falsch</b>':'')+'</p><label class="fl"><span>Passwort</span><input type="password" id="pwIn" autocomplete="off"></label>'+
+    (canSave?'<label class="srow line" style="cursor:pointer"><div><b>Passwort merken</b><br><small>Nächstes Mal geht die PDF ohne Nachfrage auf</small></div><input type="checkbox" class="sw" id="pwKeep"'+(SET.savePw?' checked':'')+'></label>':'')+
+    '<button class="btn pri wide" id="pwOk">Öffnen</button>',function(){if(!done){done=true;res(null);}});
   var i=$('#pwIn');setTimeout(function(){try{i.focus();}catch(e){}},250);
-  function ok(){done=true;var v=i.value;closeSheet();res(v);}
+  function ok(){done=true;var v=i.value,k=$('#pwKeep');if(k&&k.checked!==SET.savePw){SET.savePw=k.checked;saveSet();}closeSheet();res(v);}
   $('#pwOk').addEventListener('click',ok);i.addEventListener('keydown',function(e){if(e.key==='Enter')ok();});
 });}
 // Geschuetzte PDFs in der App selbst (Android/PdfBox) entsperren – pdf.js bekommt nur die offene Datei
 async function unlockNative(bytes,name,pwHint){
-  var pw=pwHint||'',tries=0,asked=false;
+  var pw=pwHint||'',tries=0,asked=false,P=plug('FoxPdf');
   for(;;){
-    try{busyText('Datei wird entsperrt …');var dec=await unprotectBytes(bytes,pw);return {bytes:dec,pw:pw};}
+    try{busyText('Datei wird entsperrt …');var info={noSaved:tries>0},dec=await unprotectBytes(bytes,pw,info);
+      // neues Passwort (eingetippt oder von Fox Lohn) fuer naechstes Mal merken
+      if(info.pw&&!info.fromSaved&&SET.savePw&&P.pwSave){try{await P.pwSave({pw:info.pw});if(asked)toast('Passwort gemerkt – nächstes Mal ohne Nachfrage');}catch(e){}}
+      return {bytes:dec,pw:info.pw};}
     catch(e){var m=errText(e);if(!/falsch|password|Passwort/i.test(m))throw e;
       busy(false);var v=await askPassword(name,asked||(!!pwHint&&tries===0));busy(true,'Datei wird entsperrt …');
       if(v==null)throw new Error('abgebrochen');pw=v;asked=true;tries++;}

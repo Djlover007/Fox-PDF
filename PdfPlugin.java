@@ -5,6 +5,7 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -23,6 +24,8 @@ import android.print.PrintManager;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
 import androidx.activity.result.ActivityResult;
@@ -55,8 +58,14 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.UUID;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 
 // Fox PDF: PDFs oeffnen, speichern, ueberschreiben, teilen und drucken.
 @CapacitorPlugin(name = "FoxPdf")
@@ -691,23 +700,164 @@ public class PdfPlugin extends Plugin {
     public void unprotect(PluginCall call) {
         final String path = call.getString("path");
         final String pw = call.getString("pw", "");
+        final boolean useSaved = Boolean.TRUE.equals(call.getBoolean("saved", false));
         new Thread(() -> {
             try {
                 File src = own(path);
                 File out = outFile("offen.pdf");
-                try (PDDocument doc = PDDocument.load(src, pw == null ? "" : pw)) {
-                    doc.setAllSecurityToBeRemoved(true);
-                    doc.save(out);
+                // Erst das angegebene Passwort, dann die gespeicherten probieren
+                ArrayList<String> tryList = new ArrayList<>();
+                tryList.add(pw == null ? "" : pw);
+                int own = 1;
+                if (useSaved) {
+                    for (String s : pwLoad()) {
+                        if (!tryList.contains(s)) {
+                            tryList.add(s);
+                        }
+                    }
                 }
-                JSObject r = new JSObject();
-                r.put("path", out.getAbsolutePath());
-                call.resolve(r);
-            } catch (InvalidPasswordException e) {
+                for (int k = 0; k < tryList.size(); k++) {
+                    String p = tryList.get(k);
+                    try (PDDocument doc = PDDocument.load(src, p)) {
+                        doc.setAllSecurityToBeRemoved(true);
+                        doc.save(out);
+                    } catch (InvalidPasswordException e) {
+                        continue;
+                    }
+                    JSObject r = new JSObject();
+                    r.put("path", out.getAbsolutePath());
+                    r.put("pw", p);
+                    r.put("fromSaved", k >= own);
+                    call.resolve(r);
+                    return;
+                }
                 call.reject("Passwort falsch");
             } catch (Exception e) {
                 call.reject(err(e, "Schutz entfernen fehlgeschlagen"));
             }
         }).start();
+    }
+
+    // ---------- Gespeicherte PDF-Passwoerter (verschluesselt mit dem Android-Schluesselspeicher) ----------
+    private static final String PW_KEY = "foxpdf_pw";
+
+    private SharedPreferences pwPrefs() {
+        return getContext().getSharedPreferences(PW_KEY, Context.MODE_PRIVATE);
+    }
+
+    private SecretKey pwSecret() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (!ks.containsAlias(PW_KEY)) {
+            KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+            kg.init(new KeyGenParameterSpec.Builder(PW_KEY, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .build());
+            kg.generateKey();
+        }
+        return ((KeyStore.SecretKeyEntry) ks.getEntry(PW_KEY, null)).getSecretKey();
+    }
+
+    private synchronized ArrayList<String> pwLoad() {
+        ArrayList<String> out = new ArrayList<>();
+        try {
+            String s = pwPrefs().getString("list", null);
+            if (s == null || !s.contains(":")) {
+                return out;
+            }
+            String[] p = s.split(":", 2);
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.DECRYPT_MODE, pwSecret(), new GCMParameterSpec(128, Base64.decode(p[0], Base64.NO_WRAP)));
+            JSONArray a = new JSONArray(new String(c.doFinal(Base64.decode(p[1], Base64.NO_WRAP)), StandardCharsets.UTF_8));
+            for (int i = 0; i < a.length(); i++) {
+                out.add(a.getString(i));
+            }
+        } catch (Exception e) {
+            // nichts gespeichert oder Schluessel weg
+        }
+        return out;
+    }
+
+    private synchronized void pwStore(ArrayList<String> l) throws Exception {
+        if (l.isEmpty()) {
+            pwPrefs().edit().remove("list").apply();
+            return;
+        }
+        JSONArray a = new JSONArray();
+        for (String s : l) {
+            a.put(s);
+        }
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.ENCRYPT_MODE, pwSecret());
+        byte[] ct = c.doFinal(a.toString().getBytes(StandardCharsets.UTF_8));
+        pwPrefs().edit().putString("list", Base64.encodeToString(c.getIV(), Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP)).apply();
+    }
+
+    private static String pwMask(String s) {
+        if (s.length() <= 4) {
+            return "••••";
+        }
+        StringBuilder b = new StringBuilder();
+        b.append(s.charAt(0));
+        for (int i = 1; i < s.length() - 1; i++) {
+            b.append('•');
+        }
+        b.append(s.charAt(s.length() - 1));
+        return b.toString();
+    }
+
+    @PluginMethod
+    public void pwList(PluginCall call) {
+        JSArray a = new JSArray();
+        for (String s : pwLoad()) {
+            a.put(pwMask(s));
+        }
+        JSObject o = new JSObject();
+        o.put("items", a);
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void pwSave(PluginCall call) {
+        if (Build.VERSION.SDK_INT < 23) {
+            call.reject("Dein Android ist zu alt für sicheres Speichern");
+            return;
+        }
+        String pw = call.getString("pw", "");
+        if (pw == null || pw.isEmpty()) {
+            call.resolve();
+            return;
+        }
+        try {
+            ArrayList<String> l = pwLoad();
+            l.remove(pw);
+            l.add(0, pw);
+            while (l.size() > 20) {
+                l.remove(l.size() - 1);
+            }
+            pwStore(l);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(err(e, "Passwort speichern fehlgeschlagen"));
+        }
+    }
+
+    @PluginMethod
+    public void pwDel(PluginCall call) {
+        try {
+            ArrayList<String> l = pwLoad();
+            int i = call.getInt("i", -1);
+            if (i < 0) {
+                l.clear();
+            } else if (i < l.size()) {
+                l.remove(i);
+            }
+            pwStore(l);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(err(e, "Löschen fehlgeschlagen"));
+        }
     }
 
     // ---------- Drucken ueber den Android-Druckdienst ----------

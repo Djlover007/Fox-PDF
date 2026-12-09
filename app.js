@@ -20,7 +20,7 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,8);}
 function baseName(n){return String(n||'Dokument').replace(/\.pdf$/i,'');}
 function pdfName(n){n=String(n||'').trim().replace(/[\\/:*?"<>|]+/g,'_');if(!n)n='Dokument';return /\.pdf$/i.test(n)?n:n+'.pdf';}
-var SET=Object.assign({theme:'system',autoUpd:true,stylus:false,scanMode:'color'},load('fp_set',{}));
+var SET=Object.assign({theme:'system',autoUpd:true,stylus:false,scanMode:'color',savePw:true},load('fp_set',{}));
 function saveSet(){store('fp_set',SET);}
 function applyTheme(){var r=document.documentElement;if(SET.theme==='system')r.removeAttribute('data-theme');else r.setAttribute('data-theme',SET.theme);}
 applyTheme();
@@ -117,7 +117,7 @@ async function printBytes(bytes,name,pages){
 }
 // Passwortschutz ueber die App (PdfBox)
 async function protectBytes(bytes,pw,old){var P=plug('FoxPdf');if(!P)throw new Error('Nur in der App');var path=await toNative(bytes,'schutz-ein.pdf');var r=await P.protect({path:path,pw:pw,old:old||''});return await readPath(r.path);}
-async function unprotectBytes(bytes,pw){var P=plug('FoxPdf');if(!P)throw new Error('Nur in der App');var path=await toNative(bytes,'schutz-aus.pdf');var r=await P.unprotect({path:path,pw:pw||''});return await readPath(r.path);}
+async function unprotectBytes(bytes,pw,info){var P=plug('FoxPdf');if(!P)throw new Error('Nur in der App');var path=await toNative(bytes,'schutz-aus.pdf');var r=await P.unprotect({path:path,pw:pw||'',saved:!!(info&&!info.noSaved)});if(info){info.pw=r.pw!=null?r.pw:(pw||'');info.fromSaved=!!r.fromSaved;}return await readPath(r.path);}
 async function shareFiles(list,mime){ // list: [{bytes,name}]
   var P=plug('FoxPdf');
   if(P){var paths=[];for(var i=0;i<list.length;i++)paths.push(await toNative(list[i].bytes,list[i].name));await P.share({paths:paths,mime:mime||'application/pdf',subject:list.length===1?list[0].name:''});return;}
@@ -298,11 +298,12 @@ async function toolToImages(){
 var appVer=null,upd=null,UPL=false;
 async function loadVer(){var P=plug('Updater');if(!P||appVer)return;try{var i=await P.info();appVer={code:Number(i.versionCode),name:String(i.versionName||'')};}catch(e){}}
 async function settingsSheet(){
-  await loadVer();var sigs=load('fp_sigs',[]);
+  await loadVer();var sigs=load('fp_sigs',[]),pwn=await pwItems();
   openSheet('<h3>Einstellungen</h3>'+
     '<div class="srow"><b>Design</b><div class="chips">'+[['system','Wie Handy'],['light','Hell'],['dark','Dunkel']].map(function(t){return '<button class="chip" data-act="theme" data-v="'+t[0]+'" aria-pressed="'+(SET.theme===t[0])+'">'+t[1]+'</button>';}).join('')+'</div></div>'+
     sAct('sigs','sign','Meine Unterschriften',sigs.length?sigs.length+' gespeichert':'Noch keine gespeichert')+
     sAct('snips','text','Meine Textbausteine',(load('fp_snips',[]).length||'Noch keine')+(load('fp_snips',[]).length?' gespeichert':'')+' – Name, Adresse, Grußformel …')+
+    (isNative()?sAct('pws','key','Gespeicherte PDF-Passwörter',(pwn.length?pwn.length+' gespeichert':'Noch keine')+' – geschützte PDFs öffnen automatisch'):'')+
     '<div class="srow line"><div><b>Nur mit Stift zeichnen</b><br><small>Für Tablets mit Stift: der Finger scrollt, nur der Stift malt</small></div><input type="checkbox" class="sw" id="swPen"'+(SET.stylus?' checked':'')+' aria-label="Nur mit Stift zeichnen"></div>'+
     (isNative()?sAct('upd','save','App-Update',(appVer?'Version '+appVer.code+' · ':'')+'Tippen zum Prüfen'+(upd?' · Neu: '+upd.ver:''))+
     '<div class="srow line"><div><b>Updates automatisch suchen</b><br><small>Die Installation bestätigst du selbst</small></div><input type="checkbox" class="sw" id="swUpd"'+(SET.autoUpd?' checked':'')+' aria-label="Updates automatisch suchen"></div>':'')+
@@ -310,6 +311,18 @@ async function settingsSheet(){
     '<p class="hint" style="text-align:center">Fox PDF · Design by <b style="color:var(--accent)">Mr.Fox</b></p>');
   var sw=$('#swUpd');if(sw)sw.addEventListener('change',function(){SET.autoUpd=sw.checked;saveSet();});
   var sp=$('#swPen');if(sp)sp.addEventListener('change',function(){SET.stylus=sp.checked;saveSet();});
+}
+async function pwItems(){var P=plug('FoxPdf');if(!P||!P.pwList)return [];try{return (await P.pwList()).items||[];}catch(e){return [];}}
+async function pwSheet2(){
+  var P=plug('FoxPdf'),l=await pwItems();
+  openSheet('<h3>Gespeicherte PDF-Passwörter</h3><p class="hint">Geschützte PDFs probiert Fox PDF zuerst mit diesen Passwörtern – passt eins, geht die Datei ohne Nachfrage auf. Die Passwörter liegen verschlüsselt nur auf diesem Handy.</p>'+
+    (l.length?'<div class="list">'+l.map(function(t,i){return '<div class="srow line"><span style="flex:1;letter-spacing:.08em">'+esc(t)+'</span><button class="ib" data-pwd="'+i+'" aria-label="Löschen">'+ic('trash')+'</button></div>';}).join('')+'</div>':'')+
+    '<div class="srow line"><div><b>Neue Passwörter merken</b><br><small>Fragt Fox PDF nach einem Passwort, wird es gleich mit gespeichert</small></div><input type="checkbox" class="sw" id="swPw"'+(SET.savePw?' checked':'')+' aria-label="Neue Passwörter merken"></div>'+
+    '<label class="fl"><span>Passwort hinzufügen</span><input type="password" id="pwNew" autocomplete="off" placeholder="z. B. das Passwort deiner Abrechnungen"></label><button class="btn pri wide" id="pwAdd">'+ic('plus')+'Speichern</button>');
+  $$('#sheet [data-pwd]').forEach(function(b){b.addEventListener('click',async function(){try{await P.pwDel({i:+b.dataset.pwd});}catch(e){toast(errText(e));}pwSheet2();});});
+  $('#swPw').addEventListener('change',function(){SET.savePw=$('#swPw').checked;saveSet();});
+  async function add(){var v=$('#pwNew').value;if(!v)return;try{await P.pwSave({pw:v});toast('Passwort gespeichert');}catch(e){toast(errText(e));}pwSheet2();}
+  $('#pwAdd').addEventListener('click',add);$('#pwNew').addEventListener('keydown',function(e){if(e.key==='Enter')add();});
 }
 function snipSheet(){
   var l=load('fp_snips',[]);
@@ -374,6 +387,7 @@ document.addEventListener('click',async function(e){
     case 'updgo':doUpdate();break;
     case 'sigs':Ed.sigManage();break;
     case 'snips':snipSheet();break;
+    case 'pws':pwSheet2();break;
     case 't-ocr':openPicked('ocr');break;
     case 't-lock':Ed.lockTool();break;
     case 't-unlock':Ed.unlockTool();break;
