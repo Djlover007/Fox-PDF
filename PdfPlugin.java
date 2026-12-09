@@ -759,6 +759,7 @@ public class PdfPlugin extends Plugin {
             if (uris.isEmpty()) {
                 throw new Exception("Nichts zum Teilen");
             }
+            String pkg = call.getString("pkg", "");
             Intent i;
             if (uris.size() == 1) {
                 i = new Intent(Intent.ACTION_SEND);
@@ -779,6 +780,18 @@ public class PdfPlugin extends Plugin {
                 i.putExtra(Intent.EXTRA_SUBJECT, subject);
             }
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (pkg != null && !pkg.isEmpty()) {
+                // direkt an eine bestimmte App (z. B. Fox Lohn)
+                i.setPackage(pkg);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    getActivity().startActivity(i);
+                    call.resolve();
+                } catch (android.content.ActivityNotFoundException e) {
+                    call.reject("App nicht installiert oder zu alt");
+                }
+                return;
+            }
             Intent ch = Intent.createChooser(i, "Senden mit");
             ch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             getActivity().startActivity(ch);

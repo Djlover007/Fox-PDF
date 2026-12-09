@@ -192,8 +192,9 @@ async function open(o,after){
   busy(true,'Datei wird geladen …');
   try{
     var src=await loadSrc(o.bytes,o.name);var pages=await pagesOf(0,src);
-    var doc={name:pdfName(o.name),uri:o.uri||'',canWrite:!!o.canWrite,recentId:o.recentId||null,srcs:[src],pages:pages};
+    var doc={name:pdfName(o.name),uri:o.uri||'',canWrite:!!o.canWrite,recentId:o.recentId||null,srcs:[src],pages:pages,from:LOHN_RE.test(o.uri||'')?'lohn':''};
     D=null;start(doc,after);await readFields();info();renderTools();
+    if(D.from==='lohn')toast('Aus Fox Lohn geöffnet. Fertig? Speichern › „Zurück an Fox Lohn“ – dann landet sie im Archiv.',6000);
   }catch(e){if(errText(e)!=='abgebrochen')toast('PDF kann nicht geöffnet werden: '+errText(e).slice(0,120),6000);}
   finally{busy(false);}
 }
@@ -962,9 +963,11 @@ async function drawAnn(pg,a,H,font,img){
 async function outBytes(){return hasChanges()?await buildPdf():D.srcs[0].bytes;}
 
 /* ---------- Speichern, Drucken, Teilen ---------- */
+var LOHN='de.foxlohn.app',LOHN_RE=/^content:\/\/de\.foxlohn\.app/;
 function saveSheet(){
   var canOver=D.canWrite&&D.uri&&isNative();
   openSheet('<h3>Speichern</h3><label class="fl"><span>Dateiname</span><input type="text" id="svName" value="'+esc(baseName(D.name))+'"></label>'+
+    (D.from==='lohn'&&isNative()?sAct('sv-lohn','lohn','Zurück an Fox Lohn','Bearbeitete Abrechnung ins Fox-Lohn-Archiv'):'')+
     (canOver?sAct('sv-over','save','Original überschreiben','Änderungen direkt in die geöffnete Datei'):'')+
     sAct('sv-copy','save',canOver?'Als neue Datei speichern':'Speichern','Download › Fox PDF')+
     (isNative()?sAct('sv-as','folder','Speichern unter …','Ort selbst wählen, z. B. Google Drive'):'')+
@@ -981,6 +984,8 @@ async function doSave(kind){
     if(pw){busyText('Passwort wird gesetzt …');bytes=await protectBytes(bytes,pw);}
     busyText('Wird gespeichert …');
     if(kind==='share'){busy(false);await shareFiles([{bytes:bytes,name:name}]);return;}
+    if(kind==='lohn'){var lp=await toNative(bytes,name);await plug('FoxPdf').share({path:lp,mime:'application/pdf',pkg:LOHN});busy(false);
+      S.dirty=false;updBar();dropDraft();toast('An Fox Lohn geschickt – sie steht jetzt im Archiv.',5000);return;}
     var r={};
     if(kind==='over'){await saveOverwrite(bytes,D.uri,name);toast('Original gespeichert.');}
     else if(kind==='as'){r=await saveAsUri(bytes,name);D.uri=r.uri||'';D.canWrite=!!r.canWrite;name=r.name||name;toast('Gespeichert: '+name);}
@@ -1109,7 +1114,7 @@ var draftT=0;
 function scheduleDraft(){if(!D)return;clearTimeout(draftT);draftT=setTimeout(saveDraft,1500);}
 async function saveDraft(){clearTimeout(draftT);if(!D||!S.dirty||$('#ed').hidden)return;
   try{var n=D.srcs.length;for(var i=D.draftN||0;i<n;i++)await dbSet('__draft_src_'+i,D.srcs[i].bytes.slice().buffer);D.draftN=n;
-    await dbSet('__draft',{v:1,t:Date.now(),name:D.name,uri:D.uri,canWrite:D.canWrite,recentId:D.recentId,n:n,pages:D.pages,form:D.form,imgs:D.imgs,ocr:D.ocr||{},infoX:D.infoX||0});
+    await dbSet('__draft',{v:1,t:Date.now(),name:D.name,uri:D.uri,canWrite:D.canWrite,recentId:D.recentId,from:D.from||'',n:n,pages:D.pages,form:D.form,imgs:D.imgs,ocr:D.ocr||{},infoX:D.infoX||0});
   }catch(e){}}
 function dropDraft(){clearTimeout(draftT);dbDelPrefix('__draft');if(D)D.draftN=0;}
 async function restoreDraft(){
@@ -1118,7 +1123,7 @@ async function restoreDraft(){
   if(c==='drop'){dropDraft();toast('Entwurf verworfen.');return false;}if(c!=='go')return false;
   busy(true,'Bearbeitung wird geladen …');
   try{var srcs=[];for(var i=0;i<d.n;i++){var ab=await dbGetRaw('__draft_src_'+i);if(!ab)throw new Error('Datei fehlt');srcs.push(await loadSrc(new Uint8Array(ab),d.name));}
-    start({name:d.name,uri:d.uri||'',canWrite:!!d.canWrite,recentId:d.recentId||null,srcs:srcs,pages:d.pages,imgs:d.imgs||{},ocr:d.ocr||{}});
+    start({name:d.name,uri:d.uri||'',canWrite:!!d.canWrite,recentId:d.recentId||null,from:d.from||'',srcs:srcs,pages:d.pages,imgs:d.imgs||{},ocr:d.ocr||{}});
     D.form=d.form||{};D.infoX=d.infoX;D.draftN=d.n;S.dirty=true;await readFields();applyFormDisplay();info();renderTools();updBar();return true;
   }catch(e){toast('Entwurf konnte nicht geladen werden: '+errText(e).slice(0,100),5000);return false;}finally{busy(false);}
 }
@@ -1159,7 +1164,7 @@ async function unlockTool(){
 
 /* ---------- Klicks im Editor ---------- */
 var acts={tool:1,undo:1,redo:1,zin:1,zout:1,'pg-close':1,'pg-all':1,'pg-add':1,'pg-op':1,'sel-done':1,'sel-edit':1,'sel-color':1,'sel-dup':1,'sel-del':1,
-  'opt-tf':1,'opt-tc':1,'opt-pc':1,'opt-mc':1,'opt-sk':1,'opt-sc':1,'opt-cc':1,'opt-stk':1,'opt-stc':1,'sv-over':1,'sv-copy':1,'sv-as':1,'sv-share':1,
+  'opt-tf':1,'opt-tc':1,'opt-pc':1,'opt-mc':1,'opt-sk':1,'opt-sc':1,'opt-cc':1,'opt-stk':1,'opt-stc':1,'sv-over':1,'sv-copy':1,'sv-as':1,'sv-share':1,'sv-lohn':1,
   'opt-tfam':1,'opt-tb':1,'opt-ti':1,'opt-bt':1,'opt-bcustom':1,'opt-bd':1,'opt-bc':1,'f-prev':1,'f-next':1,'f-x':1};
 function pressIn(b){$$('[data-act="'+b.dataset.act+'"]',b.parentNode).forEach(function(x){x.setAttribute('aria-pressed',x===b);});}
 async function act(a,b){
@@ -1178,7 +1183,7 @@ async function act(a,b){
     case 'ed-infox':D.infoX=1;info();break;
     case 'ed-rename':{closeSheet();var n=await prompt2('Umbenennen','Dateiname',baseName(D.name),'Übernehmen');if(n&&n.trim()){D.name=pdfName(n);updBar();}break;}
     case 'ed-openwith':closeSheet();try{busy(true,'PDF wird erstellt …');var ob=await outBytes(),path=await toNative(ob,D.name);busy(false);await plug('FoxPdf').openWith({path:path});}catch(e){busy(false);toast(errText(e));}break;
-    case 'sv-over':doSave('over');break;case 'sv-copy':doSave('copy');break;case 'sv-as':doSave('as');break;case 'sv-share':doSave('share');break;
+    case 'sv-over':doSave('over');break;case 'sv-copy':doSave('copy');break;case 'sv-as':doSave('as');break;case 'sv-share':doSave('share');break;case 'sv-lohn':doSave('lohn');break;
     case 'pg-close':closePages();break;
     case 'pg-all':S.pgSel=S.pgSel.length===D.pages.length?[]:D.pages.map(function(p){return p.k;});renderGrid();break;
     case 'pg-add':pgAdd();break;

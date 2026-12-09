@@ -47,6 +47,7 @@ if (!xml.includes('<queries>')) {
     '        <intent><action android:name="android.intent.action.SEND" /><data android:mimeType="*/*" /></intent>\n' +
     '        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="https" /></intent>\n' +
     '        <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>\n' +
+    '        <package android:name="de.foxlohn.app" />\n' +
     '    </queries>\n</manifest>');
 }
 // Nur einmal offen: geoeffnete/geteilte PDFs kommen in dieselbe App
