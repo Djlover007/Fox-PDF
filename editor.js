@@ -181,7 +181,7 @@ function start(doc,after){
   S.undo=[];S.redo=[];S.dirty=false;S.sel=null;S.zoom=1;S.cur=0;S.op=null;
   $('#ed').hidden=false;
   setTool(after==='blank'?'pen':'sel');
-  layout();updBar();info();
+  layout();updBar();info();setTimeout(vis,500);setTimeout(vis,1500);
   if(after==='sign')setTimeout(function(){sigSheet();},350);
   else if(after==='form')setTimeout(function(){if(D.fields.length)formSheet();else toast('Diese PDF hat keine ausfüllbaren Felder. Nutze „Text“ und „Haken“, um sie trotzdem auszufüllen.',7000);},350);
   else if(after==='pages')setTimeout(showPages,200);
@@ -277,11 +277,12 @@ function drawAll(){D.pages.forEach(function(p,i){drawOv(i);});renderSel();}
 var visT=0;
 function vis(){if(visT)return;visT=requestAnimationFrame(function(){visT=0;visNow();});}
 function visNow(){
-  if(!D)return;var top=wrap.scrollTop,bot=top+wrap.clientHeight,mid=top+wrap.clientHeight/3,cur=0;
+  if(!D)return;var vh=Math.max(wrap.clientHeight,window.innerHeight*.6,300),top=wrap.scrollTop,bot=top+vh,mid=top+vh/3,cur=0;
   var near=[];
   S.els.forEach(function(el,i){var t=el.offsetTop,b=t+el.offsetHeight;if(t<=mid)cur=i;
     var dist=b<top?top-b:(t>bot?t-bot:0);
-    if(dist<wrap.clientHeight*1.2)near.push(i);else if(dist>wrap.clientHeight*4&&el.rk)release(i);});
+    if(dist<vh*1.2)near.push(i);else if(dist>vh*4&&el.rk)release(i);});
+  if(near.indexOf(cur)<0)near.unshift(cur);
   S.cur=cur;$('#pgChip').textContent=(cur+1)+' / '+D.pages.length;
   near.forEach(queueRender);
 }
@@ -293,8 +294,10 @@ function queueRender(i){if(rq.indexOf(i)<0)rq.push(i);pump();}
 async function pump(){if(rBusy)return;rBusy=true;
   try{while(rq.length){rq.sort(function(a,b){return Math.abs(a-S.cur)-Math.abs(b-S.cur);});var i=rq.shift();
     if(!isNear(i))continue;try{await renderBase(i);}catch(e){}}}finally{rBusy=false;}}
-function isNear(i){var el=S.els[i];if(!el)return false;var top=wrap.scrollTop,bot=top+wrap.clientHeight,t=el.offsetTop,b=t+el.offsetHeight;
-  return (b<top?top-b:(t>bot?t-bot:0))<wrap.clientHeight*1.5;}
+function isNear(i){var el=S.els[i];if(!el)return false;var vh=Math.max(wrap.clientHeight,window.innerHeight*.6,300),top=wrap.scrollTop,bot=top+vh,t=el.offsetTop,b=t+el.offsetHeight;
+  return i===S.cur||(b<top?top-b:(t>bot?t-bot:0))<vh*1.5;}
+function pageErr(el,e){var m=$('.perr',el);if(!m){m=document.createElement('div');m.className='perr';el.appendChild(m);}
+  m.textContent='Seite konnte nicht angezeigt werden: '+errText(e).slice(0,160);}
 async function renderBase(i){
   var el=S.els[i],p=D&&D.pages[i];if(!el||!p||!el.isConnected)return;
   var R=Rof(p),d=dims(p,R),cw=el.offsetWidth,dpr=Math.min(window.devicePixelRatio||1,2.5);
@@ -305,7 +308,11 @@ async function renderBase(i){
   else{var src=D.srcs[p.s],pg=await getPage(src,p.i),vp=pg.getViewport({scale:sc,rotation:R});
     c.width=Math.max(1,Math.round(vp.width));c.height=Math.max(1,Math.round(vp.height));
     var x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
-    await pg.render({canvasContext:x,viewport:vp,annotationMode:pdfjsLib.AnnotationMode.ENABLE_STORAGE}).promise;}
+    try{await pg.render({canvasContext:x,viewport:vp,annotationMode:pdfjsLib.AnnotationMode.ENABLE_STORAGE}).promise;}
+    catch(e1){ // zweiter Versuch: einfacher und kleiner
+      try{var vp2=pg.getViewport({scale:Math.min(sc,1.5),rotation:R});c.width=Math.max(1,Math.round(vp2.width));c.height=Math.max(1,Math.round(vp2.height));
+        x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);await pg.render({canvasContext:x,viewport:vp2}).promise;}
+      catch(e2){pageErr(el,e2||e1);throw e2;}}}
   if(!el.isConnected||S.els[i]!==el)return;
   var old=el.querySelector('canvas');el.replaceChild(c,old);el.rk=key;
 }
@@ -1127,7 +1134,7 @@ async function restoreDraft(){
     D.form=d.form||{};D.infoX=d.infoX;D.draftN=d.n;S.dirty=true;await readFields();applyFormDisplay();info();renderTools();updBar();return true;
   }catch(e){toast('Entwurf konnte nicht geladen werden: '+errText(e).slice(0,100),5000);return false;}finally{busy(false);}
 }
-document.addEventListener('visibilitychange',function(){if(document.hidden)saveDraft();});
+document.addEventListener('visibilitychange',function(){if(document.hidden)saveDraft();else if(D&&!$('#ed').hidden){posFloats();vis();}});
 window.addEventListener('pagehide',function(){saveDraft();});
 
 /* ---------- Passwort schuetzen / entfernen ---------- */
