@@ -32,11 +32,11 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
       - name: JavaScript pruefen
-        run: for f in app.js editor.js scan.js; do node --check "$f"; done
+        run: for f in app.js editor.js scan.js extra.js; do node --check "$f"; done
       - name: Web-Dateien vorbereiten
         run: |
           mkdir -p www
-          cp index.html app.js editor.js scan.js pdfjs.js pdfjs.worker.js pdflib.js www/
+          cp index.html app.js editor.js scan.js extra.js pdfjs.js pdfjs.worker.js pdflib.js www/
           sed -i "s#__REPO__#${{ github.repository }}#" www/app.js
       - run: npm install
       - run: npx cap add android

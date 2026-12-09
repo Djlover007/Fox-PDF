@@ -86,6 +86,14 @@ if (!xml.includes('foxupdate')) {
     '    </provider>\n    </application>');
   console.log('Dateifreigabe eingetragen');
 }
+// Schnellstart: lange auf das App-Symbol druecken
+if (!xml.includes('android.app.shortcuts')) {
+  const xml3 = xml.replace(/(<activity[^>]*?android:name="\.MainActivity"[\s\S]*?)(<\/activity>)/,
+    '$1    <meta-data android:name="android.app.shortcuts" android:resource="@xml/fox_shortcuts" />\n        $2');
+  if (xml3 === xml) fail('Schnellstart: MainActivity nicht gefunden');
+  xml = xml3;
+  console.log('Schnellstart eingetragen');
+}
 if (!xml.includes('requestLegacyExternalStorage')) xml = xml.replace('<application', '<application\n        android:requestLegacyExternalStorage="true"');
 fs.writeFileSync(manifest, xml);
 
@@ -93,6 +101,33 @@ const res = path.join('android', 'app', 'src', 'main', 'res');
 fs.mkdirSync(path.join(res, 'xml'), { recursive: true });
 fs.writeFileSync(path.join(res, 'xml', 'fox_paths.xml'),
   '<?xml version="1.0" encoding="utf-8"?>\n<paths>\n    <cache-path name="cache" path="." />\n</paths>\n');
+
+// ---- Schnellstart-Eintraege mit Symbolen ----
+const appId = JSON.parse(fs.readFileSync('capacitor.config.json', 'utf8')).appId;
+const SC = [
+  ['scan', 'Scannen', 'Dokument scannen', 'M4 8h3l1.5-2.5h7L17 8h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z M8.5 13.5a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0-7 0'],
+  ['open', 'PDF öffnen', 'PDF öffnen', 'M4 19V6.5A1.5 1.5 0 0 1 5.5 5H9l2 2.5h7A1.5 1.5 0 0 1 19.5 9v1.5 M4 19l2.6-7.4A1.5 1.5 0 0 1 8 10.5h12.5a1 1 0 0 1 1 1.3L19.4 19H4z'],
+  ['last', 'Letzte PDF', 'Zuletzt geöffnete PDF', 'M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0 M12 8v4l3 2'],
+  ['beleg', 'Beleg', 'Beleg fotografieren', 'M6 3h12v18l-2-1.4-2 1.4-2-1.4-2 1.4-2-1.4L6 21z M9 8h6 M9 11.5h6 M9 15h3.5']
+];
+fs.mkdirSync(path.join(res, 'drawable'), { recursive: true });
+fs.mkdirSync(path.join(res, 'values'), { recursive: true });
+let strings = '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n';
+let sc = '<?xml version="1.0" encoding="utf-8"?>\n<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">\n';
+for (const [id, short, long, d] of SC) {
+  fs.writeFileSync(path.join(res, 'drawable', 'fox_sc_' + id + '.xml'),
+    '<?xml version="1.0" encoding="utf-8"?>\n<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">\n' +
+    '  <path android:fillColor="#FFE8640C" android:pathData="M24 0a24 24 0 1 0 0.01 0z" />\n' +
+    '  <group android:translateX="12" android:translateY="12">\n' +
+    '    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.9" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="' + d + '" />\n' +
+    '  </group>\n</vector>\n');
+  strings += '  <string name="fox_sc_' + id + '">' + short + '</string>\n  <string name="fox_sc_' + id + '_l">' + long + '</string>\n';
+  sc += '  <shortcut android:shortcutId="' + id + '" android:enabled="true" android:icon="@drawable/fox_sc_' + id + '" android:shortcutShortLabel="@string/fox_sc_' + id + '" android:shortcutLongLabel="@string/fox_sc_' + id + '_l">\n' +
+    '    <intent android:action="de.foxpdf.SHORTCUT" android:targetPackage="' + appId + '" android:targetClass="' + appId + '.MainActivity" android:data="foxpdf://' + id + '" />\n' +
+    '  </shortcut>\n';
+}
+fs.writeFileSync(path.join(res, 'values', 'fox_shortcuts.xml'), strings + '</resources>\n');
+fs.writeFileSync(path.join(res, 'xml', 'fox_shortcuts.xml'), sc + '</shortcuts>\n');
 
 // ---- Fester Signierschluessel (sonst lehnt Android jedes Update ab) ----
 const gradle = path.join('android', 'app', 'build.gradle');
@@ -119,7 +154,8 @@ if (!g.includes('text-recognition')) {
   const g2 = g.replace(/^dependencies\s*\{\s*\n/m,
     'dependencies {\n' +
     "    implementation 'com.google.mlkit:text-recognition:16.0.1'\n" +
-    "    implementation 'com.tom-roush:pdfbox-android:2.0.27.0'\n");
+    "    implementation 'com.tom-roush:pdfbox-android:2.0.27.0'\n" +
+    "    implementation 'androidx.biometric:biometric:1.1.0'\n");
   if (g2 === g) fail('dependencies { } in build.gradle nicht gefunden');
   g = g2;
   console.log('Texterkennung und Passwortschutz eingetragen');

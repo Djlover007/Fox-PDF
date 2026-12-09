@@ -13,6 +13,8 @@ import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.os.CancellationSignal;
 import android.os.Environment;
 import android.os.ParcelFileDescriptor;
@@ -29,6 +31,10 @@ import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
 import androidx.activity.result.ActivityResult;
+import androidx.biometric.BiometricManager;
+import androidx.biometric.BiometricPrompt;
+import androidx.core.content.ContextCompat;
+import androidx.fragment.app.FragmentActivity;
 import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSArray;
@@ -61,6 +67,7 @@ import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.ArrayList;
+import java.util.Locale;
 import java.util.UUID;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -98,6 +105,15 @@ public class PdfPlugin extends Plugin {
         if (in == null) {
             return;
         }
+        if (in.shortcut != null) {
+            synchronized (this) {
+                pendingShortcut = in.shortcut;
+            }
+            JSObject s = new JSObject();
+            s.put("n", 0);
+            notifyListeners("shared", s, true);
+            return;
+        }
         synchronized (this) {
             copying++;
         }
@@ -111,6 +127,15 @@ public class PdfPlugin extends Plugin {
                     JSObject o = copyIn(u, in.view && canWrite(u, in.flags));
                     if (in.pw != null && !in.pw.isEmpty()) {
                         o.put("pw", in.pw);
+                    }
+                    if (in.mode != null) {
+                        o.put("mode", in.mode);
+                    }
+                    if (in.from != null) {
+                        o.put("from", in.from);
+                    }
+                    if (in.ret != null) {
+                        o.put("ret", in.ret);
                     }
                     f.put(o);
                 } catch (Exception e) {
@@ -134,7 +159,13 @@ public class PdfPlugin extends Plugin {
         boolean view;
         int flags;
         String pw;
+        String mode;
+        String from;
+        String ret;
+        String shortcut;
     }
+
+    private String pendingShortcut = null;
 
     private void cleanup(File dir) {
         try {
@@ -165,6 +196,10 @@ public class PdfPlugin extends Plugin {
         JSObject o = new JSObject();
         o.put("files", pending == null ? new JSArray() : pending);
         o.put("busy", copying > 0);
+        if (pendingShortcut != null) {
+            o.put("shortcut", pendingShortcut);
+        }
+        pendingShortcut = null;
         pending = null;
         call.resolve(o);
     }
@@ -176,6 +211,13 @@ public class PdfPlugin extends Plugin {
         }
         String act = i.getAction();
         Incoming in = new Incoming();
+        if ("de.foxpdf.SHORTCUT".equals(act)) {
+            // Schnellstart vom App-Symbol (lange druecken)
+            Uri d = i.getData();
+            in.shortcut = d != null && d.getHost() != null ? d.getHost() : "open";
+            i.setAction(Intent.ACTION_MAIN);
+            return in;
+        }
         try {
             if (Intent.ACTION_SEND.equals(act)) {
                 Uri u = i.getParcelableExtra(Intent.EXTRA_STREAM);
@@ -191,6 +233,9 @@ public class PdfPlugin extends Plugin {
                 in.uris.add(i.getData());
             }
             in.pw = i.getStringExtra("de.foxpdf.PASSWORD");
+            in.mode = i.getStringExtra("de.foxpdf.MODE");
+            in.from = i.getStringExtra("de.foxpdf.FROM");
+            in.ret = i.getStringExtra("de.foxpdf.RETURN");
         } catch (Exception e) {
             // ignorieren
         }
@@ -202,6 +247,8 @@ public class PdfPlugin extends Plugin {
         i.setAction(Intent.ACTION_MAIN); // nur einmal verarbeiten
         try {
             i.removeExtra("de.foxpdf.PASSWORD");
+            i.removeExtra("de.foxpdf.MODE");
+            i.removeExtra("de.foxpdf.RETURN");
         } catch (Exception e) {
             // egal
         }
@@ -965,6 +1012,14 @@ public class PdfPlugin extends Plugin {
                 i.putExtra(Intent.EXTRA_SUBJECT, subject);
             }
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            JSObject ex = call.getObject("extras", null);
+            if (ex != null) {
+                java.util.Iterator<String> it = ex.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    i.putExtra(k, ex.getString(k));
+                }
+            }
             if (pkg != null && !pkg.isEmpty()) {
                 // direkt an eine bestimmte App (z. B. Fox Lohn)
                 i.setPackage(pkg);
@@ -1002,5 +1057,188 @@ public class PdfPlugin extends Plugin {
         } catch (Exception e) {
             call.reject(err(e, "Keine passende App gefunden"));
         }
+    }
+
+    // ---------- Vorlesen (Android-Sprachausgabe) ----------
+    private TextToSpeech tts = null;
+    private boolean ttsReady = false;
+    private final ArrayList<String[]> ttsQueue = new ArrayList<>();
+
+    private void ttsInit() {
+        if (tts != null) {
+            return;
+        }
+        tts = new TextToSpeech(getContext(), status -> {
+            if (status != TextToSpeech.SUCCESS) {
+                JSObject o = new JSObject();
+                o.put("ev", "error");
+                o.put("msg", "Keine Sprachausgabe auf dem Handy");
+                notifyListeners("tts", o);
+                return;
+            }
+            int r = tts.setLanguage(Locale.GERMANY);
+            if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts.setLanguage(Locale.GERMAN);
+            }
+            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override
+                public void onStart(String id) {
+                    JSObject o = new JSObject();
+                    o.put("ev", "start");
+                    o.put("id", id);
+                    notifyListeners("tts", o);
+                }
+
+                @Override
+                public void onDone(String id) {
+                    JSObject o = new JSObject();
+                    o.put("ev", "done");
+                    o.put("id", id);
+                    notifyListeners("tts", o);
+                }
+
+                @Override
+                public void onError(String id) {
+                    JSObject o = new JSObject();
+                    o.put("ev", "error");
+                    o.put("id", id);
+                    notifyListeners("tts", o);
+                }
+            });
+            synchronized (ttsQueue) {
+                ttsReady = true;
+                for (String[] q : ttsQueue) {
+                    ttsSay(q[0], q[1], q[2], false);
+                }
+                ttsQueue.clear();
+            }
+        });
+    }
+
+    private void ttsSay(String text, String id, String rate, boolean flush) {
+        try {
+            tts.setSpeechRate(Float.parseFloat(rate));
+        } catch (Exception e) {
+            // Standardtempo
+        }
+        Bundle b = new Bundle();
+        tts.speak(text, flush ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, b, id);
+    }
+
+    @PluginMethod
+    public void ttsSpeak(PluginCall call) {
+        String text = call.getString("text", "");
+        String id = call.getString("id", "x");
+        String rate = String.valueOf(call.getFloat("rate", 1f));
+        boolean flush = Boolean.TRUE.equals(call.getBoolean("flush", false));
+        if (text == null || text.trim().isEmpty()) {
+            call.resolve();
+            return;
+        }
+        if (text.length() > 3900) {
+            text = text.substring(0, 3900);
+        }
+        ttsInit();
+        synchronized (ttsQueue) {
+            if (!ttsReady) {
+                if (flush) {
+                    ttsQueue.clear();
+                }
+                ttsQueue.add(new String[]{text, id, rate});
+            } else {
+                ttsSay(text, id, rate, flush);
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void ttsStop(PluginCall call) {
+        synchronized (ttsQueue) {
+            ttsQueue.clear();
+        }
+        if (tts != null) {
+            tts.stop();
+        }
+        call.resolve();
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (tts != null) {
+            try {
+                tts.stop();
+                tts.shutdown();
+            } catch (Exception e) {
+                // egal
+            }
+            tts = null;
+        }
+        super.handleOnDestroy();
+    }
+
+    // ---------- Fingerabdruck / Displaysperre ----------
+    private int bioKinds() {
+        return Build.VERSION.SDK_INT >= 30
+                ? (BiometricManager.Authenticators.BIOMETRIC_WEAK | BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                : BiometricManager.Authenticators.BIOMETRIC_WEAK;
+    }
+
+    @PluginMethod
+    public void bioCheck(PluginCall call) {
+        JSObject o = new JSObject();
+        android.app.KeyguardManager km = (android.app.KeyguardManager) getContext().getSystemService(Context.KEYGUARD_SERVICE);
+        boolean secure = km != null && km.isDeviceSecure();
+        int r = BiometricManager.from(getContext()).canAuthenticate(bioKinds());
+        boolean ok = secure || r == BiometricManager.BIOMETRIC_SUCCESS;
+        o.put("ok", ok);
+        o.put("why", ok ? "" : "Auf dem Handy ist noch kein Fingerabdruck und keine Displaysperre (PIN, Muster) eingerichtet");
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void bioAuth(PluginCall call) {
+        final Activity act = getActivity();
+        if (!(act instanceof FragmentActivity)) {
+            call.reject("App nicht bereit");
+            return;
+        }
+        final String title = call.getString("title", "Fox PDF entsperren");
+        final String sub = call.getString("sub", "Fingerabdruck, Gesicht oder Displaysperre");
+        act.runOnUiThread(() -> {
+            try {
+                final boolean[] done = {false};
+                BiometricPrompt bp = new BiometricPrompt((FragmentActivity) act, ContextCompat.getMainExecutor(act), new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                        if (done[0]) {
+                            return;
+                        }
+                        done[0] = true;
+                        call.resolve();
+                    }
+
+                    @Override
+                    public void onAuthenticationError(int code, CharSequence msg) {
+                        if (done[0]) {
+                            return;
+                        }
+                        done[0] = true;
+                        call.reject(msg == null ? "Abgebrochen" : msg.toString(), String.valueOf(code));
+                    }
+                });
+                BiometricPrompt.PromptInfo.Builder b = new BiometricPrompt.PromptInfo.Builder()
+                        .setTitle(title)
+                        .setSubtitle(sub);
+                if (Build.VERSION.SDK_INT >= 30) {
+                    b.setAllowedAuthenticators(bioKinds());
+                } else {
+                    b.setDeviceCredentialAllowed(true);
+                }
+                bp.authenticate(b.build());
+            } catch (Exception e) {
+                call.reject(err(e, "Entsperren nicht möglich"));
+            }
+        });
     }
 }

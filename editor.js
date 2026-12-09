@@ -215,9 +215,9 @@ async function open(o,after){
   busy(true,'Datei wird geladen …');
   try{
     var src=await loadSrc(o.bytes,o.name,o.pw);var pages=await pagesOf(0,src);
-    var doc={name:pdfName(o.name),uri:o.uri||'',canWrite:!!o.canWrite,recentId:o.recentId||null,srcs:[src],pages:pages,from:LOHN_RE.test(o.uri||'')?'lohn':''};
+    var doc={name:pdfName(o.name),uri:o.uri||'',canWrite:!!o.canWrite,recentId:o.recentId||null,srcs:[src],pages:pages,from:fromOf(o),ret:o.ret||''};
     D=null;start(doc,after);await readFields();info();renderTools();
-    if(D.from==='lohn')toast('Aus Fox Lohn geöffnet. Fertig? Speichern › „Zurück an Fox Lohn“ – dann landet sie im Archiv.',6000);
+    var fa=APPS[D.from];if(fa)toast('Aus '+fa.name+' geöffnet. Fertig? Speichern › „Zurück an '+fa.name+'“ – '+fa.hint,6500);
   }catch(e){if(errText(e)!=='abgebrochen')toast('PDF kann nicht geöffnet werden: '+errText(e).slice(0,120),6000);}
   finally{busy(false);}
 }
@@ -287,7 +287,7 @@ function layout(keep){
   $('#zLbl').textContent=Math.round(S.zoom*100)+' %';
   posFloats();renderSel();vis();
 }
-function posFloats(){var b=$('.edbot').offsetHeight+10;$('#flL').style.bottom=b+'px';$('#flR').style.bottom=b+'px';$('#findBar').style.top=(wrap.offsetTop+8)+'px';}
+function posFloats(){var rd=$('#rd'),b=$('.edbot').offsetHeight+(rd&&!rd.hidden?rd.offsetHeight:0)+10;$('#flL').style.bottom=b+'px';$('#flR').style.bottom=b+'px';$('#findBar').style.top=(wrap.offsetTop+8)+'px';}
 function drawOv(i){var el=S.els[i];if(!el)return;var p=D.pages[i];var svg=el.querySelector('svg.ov');
   svg.innerHTML=overlaySvg(p);
   if(S.search){var hs='',R0=Rof(p);S.search.hits.forEach(function(h,k){if(h.pi!==i||h.R!==R0)return;var cur=k===S.search.i;
@@ -994,10 +994,14 @@ async function outBytes(){return hasChanges()?await buildPdf():D.srcs[0].bytes;}
 
 /* ---------- Speichern, Drucken, Teilen ---------- */
 var LOHN='de.foxlohn.app',LOHN_RE=/^content:\/\/de\.foxlohn\.app/;
+// Eigene Apps, die PDFs zum Bearbeiten schicken und zurueckbekommen
+var APPS={lohn:{pkg:LOHN,name:'Fox Lohn',icon:'lohn',sub:'Bearbeitete Abrechnung ins Fox-Lohn-Archiv',hint:'dann landet sie im Archiv.',done:'An Fox Lohn geschickt – sie steht jetzt im Archiv.'},
+  rechnung:{pkg:'de.foxrechnung.app',name:'Fox Rechnung',icon:'doc',sub:'Unterschriebene Fassung zur Rechnung legen',hint:'dann liegt sie bei der Rechnung.',done:'An Fox Rechnung geschickt – sie liegt jetzt bei der Rechnung.'}};
+function fromOf(o){if(o.from==='de.foxrechnung.app')return 'rechnung';if(o.from===LOHN||LOHN_RE.test(o.uri||''))return 'lohn';return '';}
 function saveSheet(){
   var canOver=D.canWrite&&D.uri&&isNative();
   openSheet('<h3>Speichern</h3><label class="fl"><span>Dateiname</span><input type="text" id="svName" value="'+esc(baseName(D.name))+'"></label>'+
-    (D.from==='lohn'&&isNative()?sAct('sv-lohn','lohn','Zurück an Fox Lohn','Bearbeitete Abrechnung ins Fox-Lohn-Archiv'):'')+
+    (APPS[D.from]&&isNative()?sAct('sv-lohn',APPS[D.from].icon,'Zurück an '+APPS[D.from].name,APPS[D.from].sub):'')+
     (canOver?sAct('sv-over','save','Original überschreiben','Änderungen direkt in die geöffnete Datei'):'')+
     sAct('sv-copy','save',canOver?'Als neue Datei speichern':'Speichern','Download › Fox PDF')+
     (isNative()?sAct('sv-as','folder','Speichern unter …','Ort selbst wählen, z. B. Google Drive'):'')+
@@ -1016,8 +1020,8 @@ async function doSave(kind){
     if(pw){busyText('Passwort wird gesetzt …');bytes=await protectBytes(bytes,pw);}
     busyText('Wird gespeichert …');
     if(kind==='share'){busy(false);await shareFiles([{bytes:bytes,name:name}]);return;}
-    if(kind==='lohn'){var lp=await toNative(bytes,name);await plug('FoxPdf').share({path:lp,mime:'application/pdf',pkg:LOHN});busy(false);
-      S.dirty=false;updBar();dropDraft();toast('An Fox Lohn geschickt – sie steht jetzt im Archiv.',5000);return;}
+    if(kind==='lohn'){var ap=APPS[D.from]||APPS.lohn,lp=await toNative(bytes,name);await plug('FoxPdf').share({path:lp,mime:'application/pdf',pkg:ap.pkg,extras:{'de.foxpdf.RETURN':D.ret||'','de.foxpdf.FROM':'de.foxpdf.app'}});busy(false);
+      S.dirty=false;updBar();dropDraft();toast(ap.done,5000);return;}
     var r={};
     if(kind==='over'){await saveOverwrite(bytes,D.uri,name);toast('Original gespeichert.');}
     else if(kind==='as'){r=await saveAsUri(bytes,name);D.uri=r.uri||'';D.canWrite=!!r.canWrite;name=r.name||name;toast('Gespeichert: '+name);}
@@ -1036,6 +1040,10 @@ function moreSheet(){
     sAct('ed-toc','toc','Inhaltsverzeichnis','Kapitel und Lesezeichen der PDF')+
     sAct('ed-comments','note','Kommentare','Notizen und Anmerkungen auflisten')+
     sAct('ed-ocr','ocr','Text erkennen (Scan)','Fotos und Scans durchsuchbar und änderbar machen')+
+    sAct('ed-read','speak','Vorlesen','Ab dieser Seite laut vorlesen')+
+    sAct('ed-deco','hash','Seitenzahlen & Wasserzeichen','Auf alle Seiten setzen')+
+    sAct('ed-cmp','compare','Mit anderer PDF vergleichen','Unterschiede markieren')+
+    sAct('ed-split','scissors','Aufteilen','Seiten als eigene Dateien')+
     sAct('ed-share','share','Teilen','Bearbeitete PDF senden')+
     sAct('ed-pages','pages','Seiten ordnen','Drehen, löschen, verschieben, anhängen')+
     (D.fields.length?sAct('ed-formall','form','Formular ausfüllen',D.fields.length+' Felder'):'')+
@@ -1146,7 +1154,7 @@ var draftT=0;
 function scheduleDraft(){if(!D)return;clearTimeout(draftT);draftT=setTimeout(saveDraft,1500);}
 async function saveDraft(){clearTimeout(draftT);if(!D||!S.dirty||$('#ed').hidden)return;
   try{var n=D.srcs.length;for(var i=D.draftN||0;i<n;i++)await dbSet('__draft_src_'+i,D.srcs[i].bytes.slice().buffer);D.draftN=n;
-    await dbSet('__draft',{v:1,t:Date.now(),name:D.name,uri:D.uri,canWrite:D.canWrite,recentId:D.recentId,from:D.from||'',n:n,pages:D.pages,form:D.form,imgs:D.imgs,ocr:D.ocr||{},infoX:D.infoX||0});
+    await dbSet('__draft',{v:1,t:Date.now(),name:D.name,uri:D.uri,canWrite:D.canWrite,recentId:D.recentId,from:D.from||'',ret:D.ret||'',n:n,pages:D.pages,form:D.form,imgs:D.imgs,ocr:D.ocr||{},infoX:D.infoX||0});
   }catch(e){}}
 function dropDraft(){clearTimeout(draftT);dbDelPrefix('__draft');if(D)D.draftN=0;}
 async function restoreDraft(){
@@ -1155,7 +1163,7 @@ async function restoreDraft(){
   if(c==='drop'){dropDraft();toast('Entwurf verworfen.');return false;}if(c!=='go')return false;
   busy(true,'Bearbeitung wird geladen …');
   try{var srcs=[];for(var i=0;i<d.n;i++){var ab=await dbGetRaw('__draft_src_'+i);if(!ab)throw new Error('Datei fehlt');srcs.push(await loadSrc(new Uint8Array(ab),d.name));}
-    start({name:d.name,uri:d.uri||'',canWrite:!!d.canWrite,recentId:d.recentId||null,from:d.from||'',srcs:srcs,pages:d.pages,imgs:d.imgs||{},ocr:d.ocr||{}});
+    start({name:d.name,uri:d.uri||'',canWrite:!!d.canWrite,recentId:d.recentId||null,from:d.from||'',ret:d.ret||'',srcs:srcs,pages:d.pages,imgs:d.imgs||{},ocr:d.ocr||{}});
     D.form=d.form||{};D.infoX=d.infoX;D.draftN=d.n;S.dirty=true;await readFields();applyFormDisplay();info();renderTools();updBar();return true;
   }catch(e){toast('Entwurf konnte nicht geladen werden: '+errText(e).slice(0,100),5000);return false;}finally{busy(false);}
 }
@@ -1225,6 +1233,10 @@ async function act(a,b){
     case 'ed-toc':closeSheet();tocSheet();break;
     case 'ed-comments':closeSheet();commentsSheet();break;
     case 'ed-ocr':closeSheet();ocrAll();break;
+    case 'ed-read':closeSheet();if(window.Reader)Reader.start(S.cur||0);break;
+    case 'ed-deco':closeSheet();if(window.Tools2)Tools2.decoCurrent();break;
+    case 'ed-cmp':closeSheet();if(window.Cmp)Cmp.withCurrent();break;
+    case 'ed-split':closeSheet();if(window.Tools2)Tools2.splitCurrent();break;
     case 'f-prev':if(S.search){S.search.i=(S.search.i-1+S.search.hits.length)%S.search.hits.length;goHit();}break;
     case 'f-next':if(S.search){S.search.i=(S.search.i+1)%S.search.hits.length;goHit();}break;
     case 'f-x':endFind();break;
@@ -1257,6 +1269,26 @@ function back(){
   return false;
 }
 
-return {open:open,openMany:openMany,openImages:openImages,openBlank:openBlank,showPages:showPages,closeQuiet:closeQuiet,back:back,act:act,acts:acts,
+// Fuer die Zusatzfunktionen (extra.js)
+async function unlock(bytes,name,pw){var P=plug('FoxPdf');if(P&&P.unprotect&&hasEncrypt(bytes))return await unlockNative(bytes,name,pw);return {bytes:bytes,pw:''};}
+async function pageText(i){
+  if(!D||!D.pages[i])return '';var r=[];try{r=await runsOf(i);}catch(e){}
+  if(!r.length&&canOcr()&&!D.ocr[D.pages[i].k]){await ocrPages([i]);try{r=await runsOf(i);}catch(e){}}
+  r=r.slice().sort(function(a,b){return Math.abs(a.base-b.base)>Math.min(a.fs,b.fs)*.5?a.base-b.base:a.x-b.x;});
+  var out='',lastB=null;
+  r.forEach(function(x){var s=x.str.trim();if(!s)return;
+    if(lastB===null)out=s;
+    else if(Math.abs(x.base-lastB)<x.fs*.5)out+=' '+s;
+    else if(/-$/.test(out)&&/^[a-zäöüß]/.test(s))out=out.slice(0,-1)+s;
+    else out+=(/[.!?:;]$/.test(out)?'\n':' ')+s;
+    lastB=x.base;});
+  return out;
+}
+async function findGo(q){if(!D)return;var r=await findAll(q);if(!r.hits.length){toast('„'+q+'“ steht nicht als Text in der PDF.');return;}S.lastQ=q;S.search={q:q,hits:r.hits,i:0};goHit();}
+function curPage(){return S.cur||0;}
+function info2(){return D?{name:D.name,pages:D.pages.length,open:!$('#ed').hidden}:null;}
+
+return {posFloats:posFloats,unlock:unlock,pageText:pageText,findGo:findGo,goPage:goPage,curPage:curPage,doc:info2,bytesNow:function(){return outBytes();},
+  open:open,openMany:openMany,openImages:openImages,openBlank:openBlank,showPages:showPages,closeQuiet:closeQuiet,back:back,act:act,acts:acts,
   sigManage:sigManage,restoreDraft:restoreDraft,saveDraft:saveDraft,lockTool:lockTool,unlockTool:unlockTool,_dbg:function(){return {D:D,S:S,buildPdf:buildPdf};}};
 })();
