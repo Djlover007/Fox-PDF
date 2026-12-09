@@ -6,6 +6,9 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -32,6 +35,17 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.google.android.gms.tasks.Tasks;
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.Text;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
+import com.tom_roush.pdfbox.pdmodel.PDDocument;
+import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission;
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException;
+import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
 
 import org.json.JSONArray;
 
@@ -42,6 +56,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.util.ArrayList;
+import java.util.UUID;
 
 // Fox PDF: PDFs oeffnen, speichern, ueberschreiben, teilen und drucken.
 @CapacitorPlugin(name = "FoxPdf")
@@ -53,6 +68,11 @@ public class PdfPlugin extends Plugin {
     // ---------- Start / Teilen an Fox PDF ----------
     @Override
     public void load() {
+        try {
+            PDFBoxResourceLoader.init(getContext().getApplicationContext());
+        } catch (Exception e) {
+            // Passwortfunktionen dann nicht verfuegbar
+        }
         cleanup(new File(getContext().getCacheDir(), "open"));
         cleanup(new File(getContext().getCacheDir(), "out"));
         Activity a = getActivity();
@@ -512,6 +532,145 @@ public class PdfPlugin extends Plugin {
                 call.resolve(r);
             } catch (Exception e) {
                 call.reject(err(e, "Speichern fehlgeschlagen"));
+            }
+        }).start();
+    }
+
+    private File outFile(String name) throws Exception {
+        File dir = new File(getContext().getCacheDir(), "out");
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new Exception("Zwischenspeicher nicht beschreibbar");
+        }
+        return new File(dir, System.currentTimeMillis() + "-" + name);
+    }
+
+    // ---------- Texterkennung (offline, ML Kit): Bild -> Zeilen und Woerter mit Position ----------
+    @PluginMethod
+    public void ocr(PluginCall call) {
+        final String path = call.getString("path");
+        new Thread(() -> {
+            TextRecognizer rec = null;
+            Bitmap bm = null;
+            try {
+                File f = own(path);
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+                int s = 1;
+                while (Math.max(o.outWidth, o.outHeight) / s > 3000) {
+                    s *= 2;
+                }
+                BitmapFactory.Options o2 = new BitmapFactory.Options();
+                o2.inSampleSize = s;
+                bm = BitmapFactory.decodeFile(f.getAbsolutePath(), o2);
+                if (bm == null) {
+                    throw new Exception("Bild nicht lesbar");
+                }
+                rec = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+                Text t = Tasks.await(rec.process(InputImage.fromBitmap(bm, 0)));
+                JSArray lines = new JSArray();
+                for (Text.TextBlock bl : t.getTextBlocks()) {
+                    for (Text.Line ln : bl.getLines()) {
+                        Rect r = ln.getBoundingBox();
+                        if (r == null) {
+                            continue;
+                        }
+                        JSObject l = new JSObject();
+                        l.put("t", ln.getText());
+                        l.put("x", r.left);
+                        l.put("y", r.top);
+                        l.put("w", r.width());
+                        l.put("h", r.height());
+                        JSArray words = new JSArray();
+                        for (Text.Element el : ln.getElements()) {
+                            Rect er = el.getBoundingBox();
+                            if (er == null) {
+                                continue;
+                            }
+                            JSObject w = new JSObject();
+                            w.put("t", el.getText());
+                            w.put("x", er.left);
+                            w.put("y", er.top);
+                            w.put("w", er.width());
+                            w.put("h", er.height());
+                            words.put(w);
+                        }
+                        l.put("words", words);
+                        lines.put(l);
+                    }
+                }
+                JSObject res = new JSObject();
+                res.put("w", bm.getWidth());
+                res.put("h", bm.getHeight());
+                res.put("lines", lines);
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject(err(e, "Texterkennung fehlgeschlagen"));
+            } finally {
+                if (rec != null) {
+                    rec.close();
+                }
+                if (bm != null) {
+                    bm.recycle();
+                }
+            }
+        }).start();
+    }
+
+    // ---------- Passwort setzen (AES-256) ----------
+    @PluginMethod
+    public void protect(PluginCall call) {
+        final String path = call.getString("path");
+        final String pw = call.getString("pw", "");
+        final String old = call.getString("old", "");
+        new Thread(() -> {
+            try {
+                if (pw == null || pw.isEmpty()) {
+                    throw new Exception("Kein Passwort");
+                }
+                File src = own(path);
+                File out = outFile("geschuetzt.pdf");
+                try (PDDocument doc = PDDocument.load(src, old == null ? "" : old)) {
+                    if (doc.isEncrypted()) {
+                        doc.setAllSecurityToBeRemoved(true);
+                    }
+                    AccessPermission ap = new AccessPermission();
+                    StandardProtectionPolicy spp = new StandardProtectionPolicy(UUID.randomUUID().toString(), pw, ap);
+                    spp.setEncryptionKeyLength(256);
+                    doc.protect(spp);
+                    doc.save(out);
+                }
+                JSObject r = new JSObject();
+                r.put("path", out.getAbsolutePath());
+                call.resolve(r);
+            } catch (InvalidPasswordException e) {
+                call.reject("Das alte Passwort der Datei stimmt nicht");
+            } catch (Exception e) {
+                call.reject(err(e, "Passwort setzen fehlgeschlagen"));
+            }
+        }).start();
+    }
+
+    // ---------- Passwort / Schutz entfernen ----------
+    @PluginMethod
+    public void unprotect(PluginCall call) {
+        final String path = call.getString("path");
+        final String pw = call.getString("pw", "");
+        new Thread(() -> {
+            try {
+                File src = own(path);
+                File out = outFile("offen.pdf");
+                try (PDDocument doc = PDDocument.load(src, pw == null ? "" : pw)) {
+                    doc.setAllSecurityToBeRemoved(true);
+                    doc.save(out);
+                }
+                JSObject r = new JSObject();
+                r.put("path", out.getAbsolutePath());
+                call.resolve(r);
+            } catch (InvalidPasswordException e) {
+                call.reject("Passwort falsch");
+            } catch (Exception e) {
+                call.reject(err(e, "Schutz entfernen fehlgeschlagen"));
             }
         }).start();
     }

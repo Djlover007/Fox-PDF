@@ -110,6 +110,15 @@ if (!g.includes('fox-debug.keystore')) {
   g = g2;
   console.log('Signierschluessel fest eingetragen');
 }
+if (!g.includes('text-recognition')) {
+  const g2 = g.replace(/^dependencies\s*\{\s*\n/m,
+    'dependencies {\n' +
+    "    implementation 'com.google.mlkit:text-recognition:16.0.1'\n" +
+    "    implementation 'com.tom-roush:pdfbox-android:2.0.27.0'\n");
+  if (g2 === g) fail('dependencies { } in build.gradle nicht gefunden');
+  g = g2;
+  console.log('Texterkennung und Passwortschutz eingetragen');
+}
 const bn = process.env.BUILD_NUMBER;
 if (bn) {
   const g2 = g.replace(/versionCode\s+\d+/, 'versionCode ' + bn).replace(/versionName\s+"[^"]*"/, 'versionName "1.' + bn + '"');

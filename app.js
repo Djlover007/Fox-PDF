@@ -20,7 +20,7 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,8);}
 function baseName(n){return String(n||'Dokument').replace(/\.pdf$/i,'');}
 function pdfName(n){n=String(n||'').trim().replace(/[\\/:*?"<>|]+/g,'_');if(!n)n='Dokument';return /\.pdf$/i.test(n)?n:n+'.pdf';}
-var SET=Object.assign({theme:'system',autoUpd:true},load('fp_set',{}));
+var SET=Object.assign({theme:'system',autoUpd:true,stylus:false,scanMode:'color'},load('fp_set',{}));
 function saveSet(){store('fp_set',SET);}
 function applyTheme(){var r=document.documentElement;if(SET.theme==='system')r.removeAttribute('data-theme');else r.setAttribute('data-theme',SET.theme);}
 applyTheme();
@@ -109,6 +109,9 @@ async function printBytes(bytes,name,pages){
   f.onload=function(){try{f.contentWindow.focus();f.contentWindow.print();}catch(e){window.open(u);}};
   setTimeout(function(){f.remove();URL.revokeObjectURL(u);},120000);
 }
+// Passwortschutz ueber die App (PdfBox)
+async function protectBytes(bytes,pw,old){var P=plug('FoxPdf');if(!P)throw new Error('Nur in der App');var path=await toNative(bytes,'schutz-ein.pdf');var r=await P.protect({path:path,pw:pw,old:old||''});return await readPath(r.path);}
+async function unprotectBytes(bytes,pw){var P=plug('FoxPdf');if(!P)throw new Error('Nur in der App');var path=await toNative(bytes,'schutz-aus.pdf');var r=await P.unprotect({path:path,pw:pw||''});return await readPath(r.path);}
 async function shareFiles(list,mime){ // list: [{bytes,name}]
   var P=plug('FoxPdf');
   if(P){var paths=[];for(var i=0;i<list.length;i++)paths.push(await toNative(list[i].bytes,list[i].name));await P.share({paths:paths,mime:mime||'application/pdf',subject:list.length===1?list[0].name:''});return;}
@@ -125,6 +128,10 @@ function db(){if(dbP)return dbP;dbP=new Promise(function(res,rej){try{var r=inde
 async function dbPut(id,bytes){var d=await db();return new Promise(function(res,rej){var t=d.transaction('files','readwrite');t.objectStore('files').put(bytes.buffer.byteLength===bytes.length?bytes.buffer:bytes.slice().buffer,id);t.oncomplete=function(){res();};t.onerror=function(){rej(t.error);};});}
 async function dbGet(id){var d=await db();return new Promise(function(res,rej){var t=d.transaction('files','readonly'),q=t.objectStore('files').get(id);q.onsuccess=function(){res(q.result?new Uint8Array(q.result):null);};q.onerror=function(){rej(q.error);};});}
 async function dbDel(id){try{var d=await db();d.transaction('files','readwrite').objectStore('files').delete(id);}catch(e){}}
+async function dbSet(k,v){var d=await db();return new Promise(function(res,rej){var t=d.transaction('files','readwrite');t.objectStore('files').put(v,k);t.oncomplete=function(){res();};t.onerror=function(){rej(t.error);};});}
+async function dbGetRaw(k){var d=await db();return new Promise(function(res,rej){var q=d.transaction('files','readonly').objectStore('files').get(k);q.onsuccess=function(){res(q.result);};q.onerror=function(){rej(q.error);};});}
+async function dbDelPrefix(pre){try{var d=await db(),t=d.transaction('files','readwrite'),st=t.objectStore('files'),q=st.openCursor();
+  q.onsuccess=function(){var c=q.result;if(!c)return;if(String(c.key).indexOf(pre)===0)c.delete();c.continue();};}catch(e){}}
 async function thumbOf(bytes){
   try{var doc=await pdfjsLib.getDocument({data:bytes.slice(),isEvalSupported:false}).promise;var p=await doc.getPage(1),v=p.getViewport({scale:1});
     var s=150/v.width,vp=p.getViewport({scale:s}),c=document.createElement('canvas');c.width=Math.round(vp.width);c.height=Math.round(vp.height);
@@ -161,7 +168,7 @@ function render(){
     h='<div class="view"><div class="hero"><svg class="deco" viewBox="0 0 112 108"><use href="#fox"/></svg><b>PDF bearbeiten,<br>unterschreiben &amp; drucken</b>'+
       '<button class="btn pri big wide" data-act="open">'+ic('open')+'PDF öffnen</button>'+
       '<small>Tipp: In jeder App (Mail, WhatsApp, Dateien) bei einer PDF auf „Öffnen mit“ oder „Teilen“ › Fox PDF tippen.</small></div>'+
-      '<div class="tiles">'+tile('t-sign','sign','Unterschreiben','PDF öffnen und unterschreiben')+tile('t-img','cam','Foto zu PDF','Fotos oder Scans als PDF')+
+      '<div class="tiles">'+tile('t-sign','sign','Unterschreiben','PDF öffnen und unterschreiben')+tile('t-img','cam','Scannen','Foto zuschneiden und als PDF')+
       tile('t-merge','merge','Zusammenfügen','Mehrere PDFs zu einer')+tile('t-print','print','Nur drucken','PDF wählen und drucken')+'</div>';
     var rec=RECENT.slice(0,5);
     if(rec.length)h+='<p class="lbl">Zuletzt geöffnet</p><div class="list">'+rec.map(fileRow).join('')+'</div>'+(RECENT.length>5?'<button class="lnk" data-tab-go="files">Alle '+RECENT.length+' Dateien anzeigen</button>':'');
@@ -175,10 +182,13 @@ function render(){
   }else{
     h='<div class="view"><h2>Werkzeuge</h2><div class="list">'+
       trow('t-merge','merge','PDFs zusammenfügen','Mehrere Dateien zu einer PDF, Reihenfolge frei wählbar')+
-      trow('t-img','cam','Foto oder Bild zu PDF','Kamera oder Galerie, mehrere Bilder = mehrere Seiten')+
+      trow('t-img','cam','Scannen: Foto zu PDF','Ränder zuschneiden, gerade ziehen, Schwarz-Weiß – mehrere Seiten')+
       trow('t-pages','pages','Seiten ordnen','Drehen, löschen, verschieben, einzelne Seiten herauslösen')+
       trow('t-sign','sign','Unterschreiben','Unterschrift einmal zeichnen, immer wieder einsetzen')+
       trow('t-form','form','Formular ausfüllen','Ausfüllbare PDF-Formulare bequem befüllen')+
+      trow('t-ocr','ocr','Text erkennen (Scan)','Fotos und Scans durchsuchbar machen, Text ändern')+
+      trow('t-lock','lock','Mit Passwort schützen','PDF nur mit Passwort öffnen lassen')+
+      trow('t-unlock','key','Passwort entfernen','Geschützte PDF ohne Passwort speichern')+
       trow('t-shrink','shrink','PDF verkleinern','Für E-Mail und WhatsApp – kleinere Datei')+
       trow('t-toimg','image','PDF zu Bildern','Jede Seite als JPG in deine Bilder')+
       trow('t-print','print','PDF drucken','Datei wählen und direkt an den Drucker')+
@@ -223,9 +233,10 @@ async function toolMerge(){
   }catch(e){busy(false);toast('Zusammenfügen fehlgeschlagen: '+errText(e).slice(0,120),5000);}
 }
 async function toolImages(){
-  var c=await ask('Foto oder Bild zu PDF','',[{t:'Foto aufnehmen',v:'cam',cls:'pri'},{t:'Bilder aus der Galerie',v:'gal'}]);if(!c)return;
+  var c=await ask('Scannen','Danach kannst du die Ränder zuschneiden, das Blatt gerade ziehen und einen Filter wählen.',[{t:'Foto aufnehmen',v:'cam',cls:'pri'},{t:'Bilder aus der Galerie',v:'gal'}]);if(!c)return;
   var imgs=await pickImages(c==='cam');if(!imgs.length)return;
-  try{busy(true,'Bilder werden eingelesen …');await Ed.openImages(imgs);}catch(e){toast('Bilder konnten nicht gelesen werden: '+errText(e).slice(0,100),5000);}finally{busy(false);}
+  var sc=await Scan.run(imgs,{camera:c==='cam'});if(!sc||!sc.length)return;
+  try{busy(true,'PDF wird erstellt …');await Ed.openImages(sc);}catch(e){toast('Bilder konnten nicht gelesen werden: '+errText(e).slice(0,100),5000);}finally{busy(false);}
 }
 async function toolPrint(){
   try{var fs=await pickPdfs(false);if(!fs.length)return;var f=fs[0];remember(f.bytes,{name:f.name,uri:f.uri,canWrite:f.canWrite});
@@ -284,11 +295,22 @@ async function settingsSheet(){
   openSheet('<h3>Einstellungen</h3>'+
     '<div class="srow"><b>Design</b><div class="chips">'+[['system','Wie Handy'],['light','Hell'],['dark','Dunkel']].map(function(t){return '<button class="chip" data-act="theme" data-v="'+t[0]+'" aria-pressed="'+(SET.theme===t[0])+'">'+t[1]+'</button>';}).join('')+'</div></div>'+
     sAct('sigs','sign','Meine Unterschriften',sigs.length?sigs.length+' gespeichert':'Noch keine gespeichert')+
+    sAct('snips','text','Meine Textbausteine',(load('fp_snips',[]).length||'Noch keine')+(load('fp_snips',[]).length?' gespeichert':'')+' – Name, Adresse, Grußformel …')+
+    '<div class="srow line"><div><b>Nur mit Stift zeichnen</b><br><small>Für Tablets mit Stift: der Finger scrollt, nur der Stift malt</small></div><input type="checkbox" class="sw" id="swPen"'+(SET.stylus?' checked':'')+' aria-label="Nur mit Stift zeichnen"></div>'+
     (isNative()?sAct('upd','save','App-Update',(appVer?'Version '+appVer.code+' · ':'')+'Tippen zum Prüfen'+(upd?' · Neu: '+upd.ver:''))+
     '<div class="srow line"><div><b>Updates automatisch suchen</b><br><small>Die Installation bestätigst du selbst</small></div><input type="checkbox" class="sw" id="swUpd"'+(SET.autoUpd?' checked':'')+' aria-label="Updates automatisch suchen"></div>':'')+
     '<div class="srow"><b>Gut zu wissen</b><small>Deine PDFs bleiben auf dem Handy, nichts wird hochgeladen. Gespeichert wird unter <b>Download › Fox PDF</b> oder direkt in die Originaldatei. Zum Drucken nutzt Fox PDF den Android-Druckdienst – dein Drucker muss dort eingerichtet sein (z. B. HP Smart, Canon Print, Mopria).</small></div>'+
     '<p class="hint" style="text-align:center">Fox PDF · Design by <b style="color:var(--accent)">Mr.Fox</b></p>');
   var sw=$('#swUpd');if(sw)sw.addEventListener('change',function(){SET.autoUpd=sw.checked;saveSet();});
+  var sp=$('#swPen');if(sp)sp.addEventListener('change',function(){SET.stylus=sp.checked;saveSet();});
+}
+function snipSheet(){
+  var l=load('fp_snips',[]);
+  openSheet('<h3>Meine Textbausteine</h3><p class="hint">Fügst du beim Text-Einfügen mit einem Tipp ein – z. B. Name, Adresse, Steuernummer oder Grußformel.</p>'+
+    (l.length?'<div class="list">'+l.map(function(t,i){return '<div class="srow line"><small style="color:var(--fg);white-space:pre-wrap;flex:1">'+esc(t)+'</small><button class="ib" data-snd="'+i+'" aria-label="Löschen">'+ic('trash')+'</button></div>';}).join('')+'</div>':'')+
+    '<label class="fl"><span>Neuer Baustein</span><textarea id="snIn" placeholder="z. B.\nMax Mustermann\nHauptstraße 1\n12345 Musterstadt"></textarea></label><button class="btn pri wide" id="snAdd">'+ic('plus')+'Hinzufügen</button>');
+  $$('#sheet [data-snd]').forEach(function(b){b.addEventListener('click',function(){var x=load('fp_snips',[]);x.splice(+b.dataset.snd,1);store('fp_snips',x);snipSheet();});});
+  $('#snAdd').addEventListener('click',function(){var v=$('#snIn').value.trim();if(!v)return;var x=load('fp_snips',[]);if(x.indexOf(v)<0){x.unshift(v);if(x.length>30)x.length=30;store('fp_snips',x);}snipSheet();});
 }
 async function checkUpdate(manual){
   var P=plug('Updater');if(!P)return;await loadVer();
@@ -344,6 +366,10 @@ document.addEventListener('click',async function(e){
     case 'upd':closeSheet();checkUpdate(true);break;
     case 'updgo':doUpdate();break;
     case 'sigs':Ed.sigManage();break;
+    case 'snips':snipSheet();break;
+    case 't-ocr':openPicked('ocr');break;
+    case 't-lock':Ed.lockTool();break;
+    case 't-unlock':Ed.unlockTool();break;
     case 'open':openPicked();break;
     case 'rec-menu':e.stopPropagation();recMenu(id);break;
     case 'rec-open':closeSheet();openRecent(id);break;
@@ -375,7 +401,7 @@ window.foxBack=function(){
 async function takeShared(){
   var P=plug('FoxPdf');if(!P)return;
   try{
-    var r=await P.getShared();var fs=r.files||[];if(!fs.length)return;
+    var r=await P.getShared();var fs=r.files||[];if(!fs.length)return false;
     busy(true,'Datei wird geladen …');
     var pdfs=[],imgs=[];
     for(var i=0;i<fs.length;i++){var f=fs[i],bytes=await readPath(f.path);
@@ -383,12 +409,15 @@ async function takeShared(){
     busy(false);
     if(pdfs.length>1){
       var c=await ask(pdfs.length+' PDFs empfangen','',[{t:'Zu einer PDF zusammenfügen',v:'merge',cls:'pri'},{t:'Nur die erste öffnen',v:'one'}]);
-      if(c==='merge'){if(await Ed.openMany(pdfs,'Zusammengefügt.pdf'))Ed.showPages();return;}
-      if(!c)return;
+      if(c==='merge'){if(await Ed.openMany(pdfs,'Zusammengefügt.pdf'))Ed.showPages();return true;}
+      if(!c)return true;
     }
-    if(pdfs.length){var p=pdfs[0],id=await remember(p.bytes,{name:p.name,uri:p.uri,canWrite:p.canWrite});await Ed.open({bytes:p.bytes,name:p.name,uri:p.uri,canWrite:p.canWrite,recentId:id});return;}
-    if(imgs.length){busy(true,'Bilder werden eingelesen …');try{await Ed.openImages(imgs);}finally{busy(false);}}
-  }catch(e){busy(false);toast('Datei konnte nicht geöffnet werden: '+errText(e).slice(0,120),5000);}
+    if(pdfs.length){var p=pdfs[0],id=await remember(p.bytes,{name:p.name,uri:p.uri,canWrite:p.canWrite});await Ed.open({bytes:p.bytes,name:p.name,uri:p.uri,canWrite:p.canWrite,recentId:id});return true;}
+    if(imgs.length){var how=await ask(imgs.length+(imgs.length===1?' Bild empfangen':' Bilder empfangen'),'',[{t:'Als Scan bearbeiten (zuschneiden, Filter)',v:'scan',cls:'pri'},{t:'Direkt als PDF übernehmen',v:'direct'}]);if(!how)return;
+      if(how==='scan'){var sc=await Scan.run(imgs);if(!sc||!sc.length)return;imgs=sc;}
+      busy(true,'Bilder werden eingelesen …');try{await Ed.openImages(imgs);}finally{busy(false);}}
+    return true;
+  }catch(e){busy(false);toast('Datei konnte nicht geöffnet werden: '+errText(e).slice(0,120),5000);return true;}
 }
 
 /* ================= Start ================= */
@@ -397,6 +426,7 @@ go('home');
 setTimeout(function(){$('#splash').classList.add('hide');},900);
 (function(){
   var P=plug('FoxPdf');
-  if(P){try{P.addListener('shared',function(){takeShared();});}catch(e){}setTimeout(takeShared,300);}
+  if(P){try{P.addListener('shared',function(){takeShared();});}catch(e){}}
+  setTimeout(async function(){var got=false;try{got=P?await takeShared():false;}catch(e){}if(!got)Ed.restoreDraft();},400);
   if(SET.autoUpd&&isNative())setTimeout(function(){checkUpdate(false);},4000);
 })();
