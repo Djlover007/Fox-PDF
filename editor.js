@@ -146,10 +146,27 @@ function askPassword(name,wrong){return new Promise(function(res){
   function ok(){done=true;var v=i.value;closeSheet();res(v);}
   $('#pwOk').addEventListener('click',ok);i.addEventListener('keydown',function(e){if(e.key==='Enter')ok();});
 });}
-async function loadSrc(bytes,name){
+// Geschuetzte PDFs in der App selbst (Android/PdfBox) entsperren – pdf.js bekommt nur die offene Datei
+async function unlockNative(bytes,name,pwHint){
+  var pw=pwHint||'',tries=0,asked=false;
+  for(;;){
+    try{busyText('Datei wird entsperrt …');var dec=await unprotectBytes(bytes,pw);return {bytes:dec,pw:pw};}
+    catch(e){var m=errText(e);if(!/falsch|password|Passwort/i.test(m))throw e;
+      busy(false);var v=await askPassword(name,asked||(!!pwHint&&tries===0));busy(true,'Datei wird entsperrt …');
+      if(v==null)throw new Error('abgebrochen');pw=v;asked=true;tries++;}
+  }
+}
+async function loadSrc(bytes,name,pwHint){
+  var P=plug('FoxPdf');
+  if(P&&P.unprotect&&hasEncrypt(bytes)){
+    var u=await unlockNative(bytes,name,pwHint);
+    var js0=await pdfjsLib.getDocument(pdfOpts({data:u.bytes.slice()})).promise;
+    return {bytes:u.bytes,js:js0,n:js0.numPages,pw:null,locked:u.pw||'',orig:bytes,pp:{}};
+  }
   var pw=null;
-  var task=pdfjsLib.getDocument({data:bytes.slice(),isEvalSupported:false});
+  var task=pdfjsLib.getDocument(pdfOpts({data:bytes.slice()}));
   task.onPassword=function(cb,reason){busy(false);askPassword(name,reason===2).then(function(v){if(v==null){task.destroy();}else{pw=v;busy(true,'Datei wird geladen …');cb(v);}});};
+  if(pwHint){var first=true,orig=task.onPassword;task.onPassword=function(cb,reason){if(first){first=false;pw=pwHint;cb(pwHint);}else orig(cb,reason);};}
   var js;try{js=await task.promise;}catch(e){if(/destroy|Worker was destroyed/i.test(errText(e)))throw new Error('abgebrochen');throw e;}
   return {bytes:bytes,js:js,n:js.numPages,pw:pw,pp:{}};
 }
@@ -191,7 +208,7 @@ async function open(o,after){
   if(!(await closeQuiet()))return;
   busy(true,'Datei wird geladen …');
   try{
-    var src=await loadSrc(o.bytes,o.name);var pages=await pagesOf(0,src);
+    var src=await loadSrc(o.bytes,o.name,o.pw);var pages=await pagesOf(0,src);
     var doc={name:pdfName(o.name),uri:o.uri||'',canWrite:!!o.canWrite,recentId:o.recentId||null,srcs:[src],pages:pages,from:LOHN_RE.test(o.uri||'')?'lohn':''};
     D=null;start(doc,after);await readFields();info();renderTools();
     if(D.from==='lohn')toast('Aus Fox Lohn geöffnet. Fertig? Speichern › „Zurück an Fox Lohn“ – dann landet sie im Archiv.',6000);
@@ -982,6 +999,8 @@ function saveSheet(){
     (isNative()?'<label class="srow line"><span><b>Mit Passwort schützen</b><br><small>Die PDF lässt sich dann nur mit Passwort öffnen</small></span><input type="checkbox" class="sw" id="svPw"></label>'+
       '<input type="password" id="svPw2" placeholder="Passwort für die PDF" autocomplete="new-password" hidden>':''));
   var cb=$('#svPw');if(cb)cb.addEventListener('change',function(){var i=$('#svPw2');i.hidden=!cb.checked;if(cb.checked)setTimeout(function(){i.focus();},50);});
+  var lk=D.srcs.map(function(s){return s.locked;}).filter(Boolean)[0];
+  if(cb&&lk){cb.checked=true;var i2=$('#svPw2');i2.hidden=false;i2.value=lk;i2.placeholder='Passwort für die PDF (wie bisher)';}
 }
 async function doSave(kind){
   var name=pdfName(($('#svName')&&$('#svName').value)||D.name),pw=$('#svPw')&&$('#svPw').checked?$('#svPw2').value:'';
@@ -1153,18 +1172,17 @@ async function afterTool(bytes,name){
 }
 async function lockTool(){
   if(!isNative()){toast('Passwörter setzen geht nur in der App auf dem Handy.');return;}
-  try{var fs=await pickPdfs(false);if(!fs.length)return;var f=fs[0],src=await loadSrc(f.bytes,f.name);var old=src.pw||'';try{src.js.destroy();}catch(e){}busy(false);
+  try{var fs=await pickPdfs(false);if(!fs.length)return;var f=fs[0];busy(true,'Datei wird geprüft …');var src=await loadSrc(f.bytes,f.name);try{src.js.destroy();}catch(e){}busy(false);
     var pw=await pwSheet('Mit Passwort schützen','„'+esc(f.name)+'“ lässt sich danach nur noch mit diesem Passwort öffnen.');if(!pw)return;
-    busy(true,'Passwort wird gesetzt …');var out=await protectBytes(f.bytes,pw,old);busy(false);
+    busy(true,'Passwort wird gesetzt …');var out=await protectBytes(src.bytes,pw,src.pw||'');busy(false);
     await afterTool(out,baseName(f.name)+' geschützt.pdf');
   }catch(e){busy(false);if(errText(e)!=='abgebrochen')toast('Schützen fehlgeschlagen: '+errText(e).slice(0,120),5000);}
 }
 async function unlockTool(){
   if(!isNative()){toast('Passwörter entfernen geht nur in der App auf dem Handy.');return;}
-  try{var fs=await pickPdfs(false);if(!fs.length)return;var f=fs[0];busy(true,'Datei wird geprüft …');var src=await loadSrc(f.bytes,f.name);try{src.js.destroy();}catch(e){}
-    var plain=false;if(!src.pw){try{await L.PDFDocument.load(f.bytes);plain=true;}catch(e){}}
-    if(plain){busy(false);toast('Diese PDF hat kein Passwort und keinen Schutz.');return;}
-    busyText('Schutz wird entfernt …');var out=await unprotectBytes(f.bytes,src.pw||'');busy(false);
+  try{var fs=await pickPdfs(false);if(!fs.length)return;var f=fs[0];
+    if(!hasEncrypt(f.bytes)){toast('Diese PDF hat kein Passwort und keinen Schutz.');return;}
+    busy(true,'Datei wird entsperrt …');var src=await loadSrc(f.bytes,f.name);try{src.js.destroy();}catch(e){}var out=src.bytes;busy(false);
     await afterTool(out,baseName(f.name)+' ohne Passwort.pdf');
   }catch(e){busy(false);if(errText(e)!=='abgebrochen')toast('Entfernen fehlgeschlagen: '+errText(e).slice(0,120),5000);}
 }

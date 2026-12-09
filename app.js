@@ -50,6 +50,12 @@ function prompt2(title,label,val,okTxt){return new Promise(function(res){
 });}
 
 /* ================= Dateien lesen / schreiben ================= */
+// Steckt ein Passwortschutz in der PDF? (sucht das Schluesselwort /Encrypt)
+function hasEncrypt(u8){var k=[47,69,110,99,114,121,112,116],n=u8.length-8;
+  for(var i=0;i<n;i++){if(u8[i]===47&&u8[i+1]===69&&u8[i+2]===110&&u8[i+3]===99&&u8[i+4]===114&&u8[i+5]===121&&u8[i+6]===112&&u8[i+7]===116){var c=u8[i+8];if(!(c>=65&&c<=90||c>=97&&c<=122))return true;}}
+  return false;}
+// Sichere Optionen fuer pdf.js auf Handys
+function pdfOpts(o){o.isEvalSupported=false;o.isOffscreenCanvasSupported=false;o.maxImageSize=25000000;return o;}
 function b64FromBytes(u8){var s='',CH=0x8000;for(var i=0;i<u8.length;i+=CH)s+=String.fromCharCode.apply(null,u8.subarray(i,i+CH));return btoa(s);}
 function bytesFromB64(b){var s=atob(b),u=new Uint8Array(s.length);for(var i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return u;}
 async function readPath(path){
@@ -133,7 +139,8 @@ async function dbGetRaw(k){var d=await db();return new Promise(function(res,rej)
 async function dbDelPrefix(pre){try{var d=await db(),t=d.transaction('files','readwrite'),st=t.objectStore('files'),q=st.openCursor();
   q.onsuccess=function(){var c=q.result;if(!c)return;if(String(c.key).indexOf(pre)===0)c.delete();c.continue();};}catch(e){}}
 async function thumbOf(bytes){
-  try{var doc=await pdfjsLib.getDocument({data:bytes.slice(),isEvalSupported:false}).promise;var p=await doc.getPage(1),v=p.getViewport({scale:1});
+  if(hasEncrypt(bytes))return {thumb:'',pages:0};
+  try{var doc=await pdfjsLib.getDocument(pdfOpts({data:bytes.slice()})).promise;var p=await doc.getPage(1),v=p.getViewport({scale:1});
     var s=150/v.width,vp=p.getViewport({scale:s}),c=document.createElement('canvas');c.width=Math.round(vp.width);c.height=Math.round(vp.height);
     var x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);await p.render({canvasContext:x,viewport:vp}).promise;
     var n=doc.numPages;doc.destroy();return {thumb:c.toDataURL('image/jpeg',.7),pages:n};}catch(e){return {thumb:'',pages:0};}
@@ -240,12 +247,12 @@ async function toolImages(){
 }
 async function toolPrint(){
   try{var fs=await pickPdfs(false);if(!fs.length)return;var f=fs[0];remember(f.bytes,{name:f.name,uri:f.uri,canWrite:f.canWrite});
-    var n=0;try{var d=await pdfjsLib.getDocument({data:f.bytes.slice()}).promise;n=d.numPages;d.destroy();}catch(e){}
+    var n=0;if(!hasEncrypt(f.bytes)){try{var d=await pdfjsLib.getDocument(pdfOpts({data:f.bytes.slice()})).promise;n=d.numPages;d.destroy();}catch(e){}}
     await printBytes(f.bytes,f.name,n);}catch(e){busy(false);toast('Drucken fehlgeschlagen: '+errText(e).slice(0,120),5000);}
 }
 // Seiten als Bilder rendern (fuer Verkleinern und PDF zu Bildern)
 async function renderPagesJpeg(bytes,dpi,q,onP){
-  var doc=await pdfjsLib.getDocument({data:bytes.slice()}).promise,out=[];
+  var doc=await pdfjsLib.getDocument(pdfOpts({data:bytes.slice()})).promise,out=[];
   for(var i=1;i<=doc.numPages;i++){
     if(onP)onP(i,doc.numPages);
     var p=await doc.getPage(i),v1=p.getViewport({scale:1}),s=dpi/72;
@@ -401,18 +408,18 @@ window.foxBack=function(){
 async function takeShared(){
   var P=plug('FoxPdf');if(!P)return;
   try{
-    var r=await P.getShared();var fs=r.files||[];if(!fs.length)return false;
+    var r=await P.getShared();var fs=r.files||[];if(!fs.length)return !!r.busy; // wird noch eingelesen: Ereignis kommt gleich
     busy(true,'Datei wird geladen …');
     var pdfs=[],imgs=[];
     for(var i=0;i<fs.length;i++){var f=fs[i],bytes=await readPath(f.path);
-      if(/pdf/i.test(f.type)||/\.pdf$/i.test(f.name))pdfs.push({bytes:bytes,name:f.name,uri:f.uri,canWrite:!!f.canWrite});else imgs.push({bytes:bytes,name:f.name,type:f.type});}
+      if(/pdf/i.test(f.type)||/\.pdf$/i.test(f.name))pdfs.push({bytes:bytes,name:f.name,uri:f.uri,canWrite:!!f.canWrite,pw:f.pw||''});else imgs.push({bytes:bytes,name:f.name,type:f.type});}
     busy(false);
     if(pdfs.length>1){
       var c=await ask(pdfs.length+' PDFs empfangen','',[{t:'Zu einer PDF zusammenfügen',v:'merge',cls:'pri'},{t:'Nur die erste öffnen',v:'one'}]);
       if(c==='merge'){if(await Ed.openMany(pdfs,'Zusammengefügt.pdf'))Ed.showPages();return true;}
       if(!c)return true;
     }
-    if(pdfs.length){var p=pdfs[0],id=await remember(p.bytes,{name:p.name,uri:p.uri,canWrite:p.canWrite});await Ed.open({bytes:p.bytes,name:p.name,uri:p.uri,canWrite:p.canWrite,recentId:id});return true;}
+    if(pdfs.length){var p=pdfs[0],id=await remember(p.bytes,{name:p.name,uri:p.uri,canWrite:p.canWrite});await Ed.open({bytes:p.bytes,name:p.name,uri:p.uri,canWrite:p.canWrite,recentId:id,pw:p.pw});return true;}
     if(imgs.length){var how=await ask(imgs.length+(imgs.length===1?' Bild empfangen':' Bilder empfangen'),'',[{t:'Als Scan bearbeiten (zuschneiden, Filter)',v:'scan',cls:'pri'},{t:'Direkt als PDF übernehmen',v:'direct'}]);if(!how)return;
       if(how==='scan'){var sc=await Scan.run(imgs);if(!sc||!sc.length)return;imgs=sc;}
       busy(true,'Bilder werden eingelesen …');try{await Ed.openImages(imgs);}finally{busy(false);}}

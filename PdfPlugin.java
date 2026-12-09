@@ -77,11 +77,54 @@ public class PdfPlugin extends Plugin {
         cleanup(new File(getContext().getCacheDir(), "out"));
         Activity a = getActivity();
         if (a != null) {
-            JSArray f = filesOf(a.getIntent());
-            if (f.length() > 0) {
-                pending = f;
-            }
+            takeIntent(a.getIntent());
         }
+    }
+
+    // Dateien aus "Oeffnen mit" / "Teilen" im Hintergrund einlesen (nie auf dem Haupt-Thread)
+    private volatile int copying = 0;
+
+    private void takeIntent(Intent i) {
+        final Incoming in = incomingOf(i);
+        if (in == null) {
+            return;
+        }
+        synchronized (this) {
+            copying++;
+        }
+        new Thread(() -> {
+            JSArray f = new JSArray();
+            for (Uri u : in.uris) {
+                if (f.length() >= 40) {
+                    break;
+                }
+                try {
+                    JSObject o = copyIn(u, in.view && canWrite(u, in.flags));
+                    if (in.pw != null && !in.pw.isEmpty()) {
+                        o.put("pw", in.pw);
+                    }
+                    f.put(o);
+                } catch (Exception e) {
+                    // Datei ueberspringen
+                }
+            }
+            synchronized (PdfPlugin.this) {
+                if (f.length() > 0) {
+                    pending = f;
+                }
+                copying--;
+            }
+            JSObject o = new JSObject();
+            o.put("n", f.length());
+            notifyListeners("shared", o, true);
+        }).start();
+    }
+
+    private static class Incoming {
+        ArrayList<Uri> uris = new ArrayList<>();
+        boolean view;
+        int flags;
+        String pw;
     }
 
     private void cleanup(File dir) {
@@ -105,63 +148,55 @@ public class PdfPlugin extends Plugin {
     @Override
     protected void handleOnNewIntent(Intent intent) {
         super.handleOnNewIntent(intent);
-        JSArray f = filesOf(intent);
-        if (f.length() > 0) {
-            pending = f;
-            JSObject o = new JSObject();
-            o.put("n", f.length());
-            notifyListeners("shared", o, true);
-        }
+        takeIntent(intent);
     }
 
     @PluginMethod
-    public void getShared(PluginCall call) {
+    public synchronized void getShared(PluginCall call) {
         JSObject o = new JSObject();
         o.put("files", pending == null ? new JSArray() : pending);
+        o.put("busy", copying > 0);
         pending = null;
         call.resolve(o);
     }
 
-    private JSArray filesOf(Intent i) {
-        JSArray out = new JSArray();
+    // Liest nur aus, WAS geoeffnet werden soll (schnell); das Kopieren passiert im Hintergrund
+    private Incoming incomingOf(Intent i) {
         if (i == null) {
-            return out;
+            return null;
         }
         String act = i.getAction();
-        ArrayList<Uri> uris = new ArrayList<>();
+        Incoming in = new Incoming();
         try {
             if (Intent.ACTION_SEND.equals(act)) {
                 Uri u = i.getParcelableExtra(Intent.EXTRA_STREAM);
                 if (u != null) {
-                    uris.add(u);
+                    in.uris.add(u);
                 }
             } else if (Intent.ACTION_SEND_MULTIPLE.equals(act)) {
                 ArrayList<Uri> l = i.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
                 if (l != null) {
-                    uris.addAll(l);
+                    in.uris.addAll(l);
                 }
             } else if ((Intent.ACTION_VIEW.equals(act) || Intent.ACTION_EDIT.equals(act)) && i.getData() != null) {
-                uris.add(i.getData());
+                in.uris.add(i.getData());
             }
+            in.pw = i.getStringExtra("de.foxpdf.PASSWORD");
         } catch (Exception e) {
             // ignorieren
         }
-        if (uris.isEmpty()) {
-            return out;
+        if (in.uris.isEmpty()) {
+            return null;
         }
+        in.view = Intent.ACTION_VIEW.equals(act) || Intent.ACTION_EDIT.equals(act);
+        in.flags = i.getFlags();
         i.setAction(Intent.ACTION_MAIN); // nur einmal verarbeiten
-        boolean view = Intent.ACTION_VIEW.equals(act) || Intent.ACTION_EDIT.equals(act);
-        for (Uri u : uris) {
-            if (out.length() >= 40) {
-                break;
-            }
-            try {
-                out.put(copyIn(u, view && canWrite(u, i.getFlags())));
-            } catch (Exception e) {
-                // Datei ueberspringen
-            }
+        try {
+            i.removeExtra("de.foxpdf.PASSWORD");
+        } catch (Exception e) {
+            // egal
         }
-        return out;
+        return in;
     }
 
     // ---------- Hilfen ----------
