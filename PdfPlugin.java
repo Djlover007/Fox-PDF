@@ -23,6 +23,7 @@ import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintDocumentInfo;
 import android.print.PrintManager;
+import android.provider.CalendarContract;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -45,6 +46,16 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.google.android.gms.tasks.Tasks;
+import com.google.mlkit.common.model.DownloadConditions;
+import com.google.mlkit.nl.languageid.LanguageIdentification;
+import com.google.mlkit.nl.translate.TranslateLanguage;
+import com.google.mlkit.nl.translate.Translation;
+import com.google.mlkit.nl.translate.Translator;
+import com.google.mlkit.nl.translate.TranslatorOptions;
+import com.google.mlkit.vision.barcode.BarcodeScanner;
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions;
+import com.google.mlkit.vision.barcode.BarcodeScanning;
+import com.google.mlkit.vision.barcode.common.Barcode;
 import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
@@ -137,6 +148,9 @@ public class PdfPlugin extends Plugin {
                     if (in.ret != null) {
                         o.put("ret", in.ret);
                     }
+                    if (in.year != null) {
+                        o.put("year", in.year);
+                    }
                     f.put(o);
                 } catch (Exception e) {
                     // Datei ueberspringen
@@ -162,6 +176,7 @@ public class PdfPlugin extends Plugin {
         String mode;
         String from;
         String ret;
+        String year;
         String shortcut;
     }
 
@@ -236,6 +251,7 @@ public class PdfPlugin extends Plugin {
             in.mode = i.getStringExtra("de.foxpdf.MODE");
             in.from = i.getStringExtra("de.foxpdf.FROM");
             in.ret = i.getStringExtra("de.foxpdf.RETURN");
+            in.year = i.getStringExtra("de.foxpdf.YEAR");
         } catch (Exception e) {
             // ignorieren
         }
@@ -1057,6 +1073,187 @@ public class PdfPlugin extends Plugin {
         } catch (Exception e) {
             call.reject(err(e, "Keine passende App gefunden"));
         }
+    }
+
+    // ---------- Text teilen ----------
+    @PluginMethod
+    public void shareText(PluginCall call) {
+        try {
+            Intent i = new Intent(Intent.ACTION_SEND);
+            i.setType("text/plain");
+            i.putExtra(Intent.EXTRA_TEXT, call.getString("text", ""));
+            String sub = call.getString("subject", "");
+            if (sub != null && !sub.isEmpty()) {
+                i.putExtra(Intent.EXTRA_SUBJECT, sub);
+            }
+            Intent ch = Intent.createChooser(i, call.getString("title", "Teilen"));
+            ch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getActivity().startActivity(ch);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(err(e, "Teilen fehlgeschlagen"));
+        }
+    }
+
+    // ---------- Zwischenablage ----------
+    @PluginMethod
+    public void copy(PluginCall call) {
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("Fox PDF", call.getString("text", "")));
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(err(e, "Kopieren fehlgeschlagen"));
+        }
+    }
+
+    // ---------- Termin in den Kalender (oeffnet die Kalender-App) ----------
+    @PluginMethod
+    public void calendarAdd(PluginCall call) {
+        try {
+            String d = call.getString("date", "");
+            String[] p = d.split("-");
+            java.util.Calendar c = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+            c.clear();
+            c.set(Integer.parseInt(p[0]), Integer.parseInt(p[1]) - 1, Integer.parseInt(p[2]), 0, 0, 0);
+            long t = c.getTimeInMillis();
+            Intent i = new Intent(Intent.ACTION_INSERT).setData(CalendarContract.Events.CONTENT_URI)
+                    .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, t)
+                    .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, t + 86400000L)
+                    .putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, true)
+                    .putExtra(CalendarContract.Events.TITLE, call.getString("title", "Frist"))
+                    .putExtra(CalendarContract.Events.DESCRIPTION, call.getString("desc", ""));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getActivity().startActivity(i);
+            call.resolve();
+        } catch (android.content.ActivityNotFoundException e) {
+            call.reject("Keine Kalender-App gefunden");
+        } catch (Exception e) {
+            call.reject(err(e, "Kalender nicht erreichbar"));
+        }
+    }
+
+    // ---------- QR-Codes (z. B. GiroCode auf Rechnungen) ----------
+    @PluginMethod
+    public void barcodes(PluginCall call) {
+        final String path = call.getString("path");
+        new Thread(() -> {
+            BarcodeScanner sc = null;
+            try {
+                File f = own(path);
+                Bitmap bm = BitmapFactory.decodeFile(f.getAbsolutePath());
+                if (bm == null) {
+                    throw new Exception("Bild nicht lesbar");
+                }
+                sc = BarcodeScanning.getClient(new BarcodeScannerOptions.Builder()
+                        .setBarcodeFormats(Barcode.FORMAT_QR_CODE, Barcode.FORMAT_DATA_MATRIX, Barcode.FORMAT_AZTEC)
+                        .build());
+                java.util.List<Barcode> list = Tasks.await(sc.process(InputImage.fromBitmap(bm, 0)));
+                JSArray a = new JSArray();
+                for (Barcode b : list) {
+                    if (b.getRawValue() != null) {
+                        a.put(b.getRawValue());
+                    }
+                }
+                bm.recycle();
+                JSObject o = new JSObject();
+                o.put("codes", a);
+                call.resolve(o);
+            } catch (Exception e) {
+                call.reject(err(e, "QR-Code lesen fehlgeschlagen"));
+            } finally {
+                if (sc != null) {
+                    sc.close();
+                }
+            }
+        }).start();
+    }
+
+    // ---------- Uebersetzen (auf dem Handy, Sprachpaket wird einmalig geladen) ----------
+    @PluginMethod
+    public void translate(PluginCall call) {
+        new Thread(() -> {
+            Translator tr = null;
+            try {
+                JSArray in = call.getArray("texts", new JSArray());
+                String from = call.getString("from", "");
+                String to = call.getString("to", "de");
+                if (from == null || from.isEmpty()) {
+                    StringBuilder sb = new StringBuilder();
+                    for (int k = 0; k < in.length() && sb.length() < 1500; k++) {
+                        sb.append(in.getString(k)).append(' ');
+                    }
+                    from = Tasks.await(LanguageIdentification.getClient().identifyLanguage(sb.toString()));
+                }
+                JSObject o = new JSObject();
+                o.put("from", from);
+                if ("und".equals(from) || from.equals(to)) {
+                    o.put("texts", new JSArray());
+                    o.put("same", true);
+                    call.resolve(o);
+                    return;
+                }
+                String src = TranslateLanguage.fromLanguageTag(from);
+                String dst = TranslateLanguage.fromLanguageTag(to);
+                if (src == null || dst == null) {
+                    call.reject("Diese Sprache kann Fox PDF nicht übersetzen (" + from + ")");
+                    return;
+                }
+                tr = Translation.getClient(new TranslatorOptions.Builder().setSourceLanguage(src).setTargetLanguage(dst).build());
+                JSObject st = new JSObject();
+                st.put("stage", "download");
+                notifyListeners("tr", st);
+                Tasks.await(tr.downloadModelIfNeeded(new DownloadConditions.Builder().build()));
+                JSArray out = new JSArray();
+                for (int k = 0; k < in.length(); k++) {
+                    String s = in.getString(k);
+                    out.put(s == null || s.trim().isEmpty() ? "" : Tasks.await(tr.translate(s)));
+                    if (k % 5 == 0) {
+                        JSObject pr = new JSObject();
+                        pr.put("stage", "run");
+                        pr.put("i", k);
+                        pr.put("n", in.length());
+                        notifyListeners("tr", pr);
+                    }
+                }
+                o.put("texts", out);
+                call.resolve(o);
+            } catch (Exception e) {
+                call.reject(err(e, "Übersetzen fehlgeschlagen – beim ersten Mal braucht es Internet für das Sprachpaket"));
+            } finally {
+                if (tr != null) {
+                    tr.close();
+                }
+            }
+        }).start();
+    }
+
+    // ---------- Monatliche Belege-Erinnerung ----------
+    @PluginMethod
+    public void remind(PluginCall call) {
+        boolean on = Boolean.TRUE.equals(call.getBoolean("on", false));
+        int day = call.getInt("day", 1);
+        getContext().getSharedPreferences(FoxReminder.PREF, Context.MODE_PRIVATE).edit().putBoolean("on", on).putInt("day", Math.max(1, Math.min(28, day))).apply();
+        FoxReminder.schedule(getContext());
+        boolean perm = true;
+        boolean quiet = Boolean.TRUE.equals(call.getBoolean("quiet", false));
+        if (on && !quiet && Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(getContext(), "android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            perm = false;
+            try {
+                androidx.core.app.ActivityCompat.requestPermissions(getActivity(), new String[]{"android.permission.POST_NOTIFICATIONS"}, 7311);
+            } catch (Exception e) {
+                // egal
+            }
+        }
+        JSObject o = new JSObject();
+        o.put("perm", perm);
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void remindTest(PluginCall call) {
+        FoxReminder.show(getContext());
+        call.resolve();
     }
 
     // ---------- Vorlesen (Android-Sprachausgabe) ----------

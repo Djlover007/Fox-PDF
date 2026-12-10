@@ -750,7 +750,10 @@ function formSheet(list){
     else h+='<label class="fl"><span>'+(lb||'Text')+'</span>'+(f.multi?'<textarea data-f="'+i+'">'+esc(v)+'</textarea>':'<input type="text" data-f="'+i+'" value="'+esc(v)+'">')+'</label>';
   });
   h+='</div><button class="btn pri wide" id="fmOk">'+ic('check')+'Übernehmen</button>';
+  var meBtn=window.Me&&list.length>1&&list.some(function(f){return f.type==='text';});
+  if(meBtn)h=h.replace('<div class="fieldlist">','<button class="btn wide" id="fmMe">'+ic('user')+(Me.has()?'Meine Daten einsetzen':'Meine Daten hinterlegen')+'</button><div class="fieldlist">');
   openSheet(h);
+  if(meBtn)$('#fmMe').addEventListener('click',function(){if(Me.has())Me.fillSheet(list);else{closeSheet();Me.sheet();}});
   $$('#sheet .chips[data-rv]').forEach(function(g){$$('[data-v]',g).forEach(function(b){b.addEventListener('click',function(){var on=b.getAttribute('aria-pressed')!=='true';$$('[data-v]',g).forEach(function(x){x.setAttribute('aria-pressed','false');});b.setAttribute('aria-pressed',String(on));g.dataset.rv=on?b.dataset.v:'';});});});
   if(list.length===1){var fi=$('#sheet [data-f]');if(fi&&(fi.tagName==='INPUT'&&fi.type==='text'||fi.tagName==='TEXTAREA'))setTimeout(function(){try{fi.focus();}catch(e){}},280);}
   $('#fmOk').addEventListener('click',function(){
@@ -1031,7 +1034,7 @@ async function doSave(kind){
   }catch(e){busy(false);var m=errText(e);if(/abgebrochen/i.test(m))return;toast('Speichern fehlgeschlagen: '+m.slice(0,140),6000);}
 }
 async function doPrint(){
-  try{busy(true,'Druck wird vorbereitet …');var b=await outBytes();busy(false);await printBytes(b,D.name,D.pages.length);}
+  try{busy(true,'Druck wird vorbereitet …');var b=await outBytes();busy(false);if(window.PrintX){await PrintX.go(b,D.name,D.pages.length,S.cur||0);return;}await printBytes(b,D.name,D.pages.length);}
   catch(e){busy(false);toast('Drucken fehlgeschlagen: '+errText(e).slice(0,140),6000);}
 }
 function moreSheet(){
@@ -1041,6 +1044,11 @@ function moreSheet(){
     sAct('ed-comments','note','Kommentare','Notizen und Anmerkungen auflisten')+
     sAct('ed-ocr','ocr','Text erkennen (Scan)','Fotos und Scans durchsuchbar und änderbar machen')+
     sAct('ed-read','speak','Vorlesen','Ab dieser Seite laut vorlesen')+
+    sAct('ed-redact','cover','Sicher schwärzen','IBAN, Steuer-ID, Geburtsdatum … wirklich unkenntlich machen')+
+    sAct('ed-dates','cal','Fristen & Termine','Zahlungs- und Kündigungsfristen in den Kalender')+
+    sAct('ed-pay','copy','Überweisung (Bezahlcode)','IBAN und Betrag aus dem QR-Code der Rechnung')+
+    sAct('ed-trans','trans','Übersetzen','Ins Deutsche oder eine andere Sprache')+
+    sAct('ed-export','doc','Als Text oder Word','Inhalt zum Weiterbearbeiten herausholen')+
     sAct('ed-deco','hash','Seitenzahlen & Wasserzeichen','Auf alle Seiten setzen')+
     sAct('ed-cmp','compare','Mit anderer PDF vergleichen','Unterschiede markieren')+
     sAct('ed-split','scissors','Aufteilen','Seiten als eigene Dateien')+
@@ -1237,6 +1245,11 @@ async function act(a,b){
     case 'ed-deco':closeSheet();if(window.Tools2)Tools2.decoCurrent();break;
     case 'ed-cmp':closeSheet();if(window.Cmp)Cmp.withCurrent();break;
     case 'ed-split':closeSheet();if(window.Tools2)Tools2.splitCurrent();break;
+    case 'ed-redact':closeSheet();if(window.Redact)Redact.start();break;
+    case 'ed-dates':closeSheet();if(window.Dates)Dates.sheet();break;
+    case 'ed-pay':closeSheet();if(window.Pay)Pay.start();break;
+    case 'ed-trans':closeSheet();if(window.Trans)Trans.start();break;
+    case 'ed-export':closeSheet();if(window.Export)Export.run();break;
     case 'f-prev':if(S.search){S.search.i=(S.search.i-1+S.search.hits.length)%S.search.hits.length;goHit();}break;
     case 'f-next':if(S.search){S.search.i=(S.search.i+1)%S.search.hits.length;goHit();}break;
     case 'f-x':endFind();break;
@@ -1271,9 +1284,9 @@ function back(){
 
 // Fuer die Zusatzfunktionen (extra.js)
 async function unlock(bytes,name,pw){var P=plug('FoxPdf');if(P&&P.unprotect&&hasEncrypt(bytes))return await unlockNative(bytes,name,pw);return {bytes:bytes,pw:''};}
-async function pageText(i){
+async function pageText(i,noOcr){
   if(!D||!D.pages[i])return '';var r=[];try{r=await runsOf(i);}catch(e){}
-  if(!r.length&&canOcr()&&!D.ocr[D.pages[i].k]){await ocrPages([i]);try{r=await runsOf(i);}catch(e){}}
+  if(!r.length&&!noOcr&&canOcr()&&!D.ocr[D.pages[i].k]){await ocrPages([i]);try{r=await runsOf(i);}catch(e){}}
   r=r.slice().sort(function(a,b){return Math.abs(a.base-b.base)>Math.min(a.fs,b.fs)*.5?a.base-b.base:a.x-b.x;});
   var out='',lastB=null;
   r.forEach(function(x){var s=x.str.trim();if(!s)return;
@@ -1288,7 +1301,8 @@ async function findGo(q){if(!D)return;var r=await findAll(q);if(!r.hits.length){
 function curPage(){return S.cur||0;}
 function info2(){return D?{name:D.name,pages:D.pages.length,open:!$('#ed').hidden}:null;}
 
-return {posFloats:posFloats,unlock:unlock,pageText:pageText,findGo:findGo,goPage:goPage,curPage:curPage,doc:info2,bytesNow:function(){return outBytes();},
+function coverPages(){return D?D.pages.map(function(p,i){return p.anns.some(function(a){return a.t==='cover';})?i:-1;}).filter(function(i){return i>=0;}):[];}
+return {coverPages:coverPages,posFloats:posFloats,unlock:unlock,pageText:pageText,findGo:findGo,goPage:goPage,curPage:curPage,doc:info2,bytesNow:function(){return outBytes();},
   open:open,openMany:openMany,openImages:openImages,openBlank:openBlank,showPages:showPages,closeQuiet:closeQuiet,back:back,act:act,acts:acts,
   sigManage:sigManage,restoreDraft:restoreDraft,saveDraft:saveDraft,lockTool:lockTool,unlockTool:unlockTool,_dbg:function(){return {D:D,S:S,buildPdf:buildPdf};}};
 })();

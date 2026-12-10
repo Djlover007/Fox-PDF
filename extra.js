@@ -29,12 +29,12 @@ async function unlockOrNull(f){try{busy(true,'Datei wird geprüft …');var u=aw
 // Fertige Dateien: speichern, teilen oder oeffnen
 async function deliverFiles(list,folder){
   var c=await ask(list.length+(list.length===1?' Datei fertig':' Dateien fertig'),list.slice(0,6).map(function(x){return esc(x.name);}).join('<br>')+(list.length>6?'<br>…':''),
-    [{t:'In Download speichern',v:'save',cls:'pri'},{t:'Teilen',v:'share'}].concat(list.length===1?[{t:'Öffnen',v:'open'}]:[]));
+    [{t:'In Download speichern',v:'save',cls:'pri'},{t:'Teilen',v:'share'}].concat(list.length===1&&!list[0].mime?[{t:'Öffnen',v:'open'}]:[]));
   try{
     if(c==='save'){busy(true,'Speichern …');var r=null;
-      try{for(var i=0;i<list.length;i++){r=await saveDownload(list[i].bytes,list[i].name,{folder:list.length>1?folder:''});if(list.length<=3)remember(list[i].bytes,{name:r.name||list[i].name,uri:r.uri||'',canWrite:false});}}finally{busy(false);}
+      try{for(var i=0;i<list.length;i++){r=await saveDownload(list[i].bytes,list[i].name,{folder:list.length>1?folder:'',mime:list[i].mime||'application/pdf'});if(list.length<=3&&!list[i].mime)remember(list[i].bytes,{name:r.name||list[i].name,uri:r.uri||'',canWrite:false});}}finally{busy(false);}
       toast('Gespeichert unter '+(r&&r.folder?r.folder:'Download'),5000);}
-    else if(c==='share')await shareFiles(list);
+    else if(c==='share')await shareFiles(list,list[0].mime);
     else if(c==='open'){var id=await remember(list[0].bytes,{name:list[0].name,uri:'',canWrite:false});await Ed.open({bytes:list[0].bytes,name:list[0].name,recentId:id});}
   }catch(e){busy(false);toast('Fehlgeschlagen: '+errText(e).slice(0,120),5000);}
 }
@@ -360,19 +360,21 @@ var Bel=(function(){
   function kat(k){for(var i=0;i<KAT.length;i++)if(KAT[i][0]===k)return KAT[i][1];return 'Sonstiges';}
   function ofYear(y){return list.filter(function(b){return +String(b.d).slice(0,4)===y;}).sort(function(a,b){return a.d<b.d?1:a.d>b.d?-1:0;});}
   function sum(l){return l.reduce(function(s,b){return s+(b.a||0);},0);}
+  function foot(){var n=RECENT.filter(function(r){return r.dir==='Steuer '+Y;}).length;
+    return '<button class="btn wide" data-act="tax-pack" data-y="'+Y+'">'+ic('receipt')+'Steuer-Paket '+Y+'</button><p class="hint">'+(n?n+(n===1?' Unterlage':' Unterlagen')+' in der Mappe „Steuer '+Y+'“ – kommen mit ins Paket.':'Lohnsteuerbescheinigung aus Fox Lohn: dort Steuerberater-Paket › „An Fox PDF“.')+'</p>'+(window.Remind?Remind.row():'');}
   function html(){
     var years=list.map(function(b){return +String(b.d).slice(0,4);}).concat([new Date().getFullYear(),Y]).filter(function(x,i,a){return x&&a.indexOf(x)===i;}).sort(function(a,b){return b-a;});
     var items=ofYear(Y),tot=sum(items),h='<div class="view"><h2>Belege</h2><p class="hint">Quittungen und Rechnungen fürs Jahr sammeln – am Ende eine PDF für den Steuerberater.</p>'+
       '<button class="btn pri big wide" data-act="bel-add">'+ic('cam')+'Beleg hinzufügen</button>'+
       (years.length>1?'<div class="chips">'+years.map(function(y){return '<button class="chip" data-act="bel-y" data-v="'+y+'" aria-pressed="'+(y===Y)+'">'+y+'</button>';}).join('')+'</div>':'');
-    if(!items.length)return h+'<div class="empty">'+ic('receipt')+'<b>Noch keine Belege für '+Y+'</b><span>Fotografiere Kassenzettel, Handwerkerrechnungen, Spendenquittungen oder Arztrechnungen – Fox PDF schneidet sie zu und liest Datum und Betrag mit.</span></div></div>';
+    if(!items.length)return h+'<div class="empty">'+ic('receipt')+'<b>Noch keine Belege für '+Y+'</b><span>Fotografiere Kassenzettel, Handwerkerrechnungen, Spendenquittungen oder Arztrechnungen – Fox PDF schneidet sie zu und liest Datum und Betrag mit.</span></div>'+foot()+'</div>';
     var byK={};items.forEach(function(b){var k=b.k||'sonst';byK[k]=byK[k]||{n:0,a:0};byK[k].n++;byK[k].a+=b.a||0;});
     var max=Math.max.apply(null,Object.keys(byK).map(function(k){return byK[k].a;}).concat([1]));
     h+='<div class="box"><div class="row" style="justify-content:space-between"><span><small class="hint">'+items.length+(items.length===1?' Beleg':' Belege')+' '+Y+'</small><br><b class="big">'+eur(tot)+'</b></span>'+
-      '<button class="btn sm" data-act="bel-export">'+ic('share')+'Für Steuerberater</button></div>'+
+      '<button class="btn sm" data-act="bel-export">'+ic('share')+'Belege-PDF</button></div>'+
       KAT.filter(function(k){return byK[k[0]];}).map(function(k){var v=byK[k[0]];return '<div class="kbar"><span>'+esc(k[1])+' <small>('+v.n+')</small></span><b>'+eur(v.a)+'</b><i style="width:'+Math.max(3,Math.round(v.a*100/max))+'%"></i></div>';}).join('')+'</div>';
     h+='<div class="list">'+items.map(function(b){return '<button class="frow" data-act="bel-open" data-id="'+b.id+'"><span class="th">'+(b.th?'<img src="'+b.th+'" alt="">':ic('receipt'))+'</span>'+
-      '<span class="tx"><b>'+esc(b.t||'Beleg')+'</b><small>'+deDay(b.d)+' · '+esc(kat(b.k))+'</small></span><span class="amt">'+(b.a!=null?eur(b.a):'–')+'</span></button>';}).join('')+'</div></div>';
+      '<span class="tx"><b>'+esc(b.t||'Beleg')+'</b><small>'+deDay(b.d)+' · '+esc(kat(b.k))+'</small></span><span class="amt">'+(b.a!=null?eur(b.a):'–')+'</span></button>';}).join('')+'</div>'+foot()+'</div>';
     return h;
   }
   // Datum, Betrag und Namen aus erkanntem Text raten
@@ -486,7 +488,7 @@ var Bel=(function(){
       else await shareFiles([{bytes:by,name:nm}]);
     }catch(e){busy(false);toast('Das hat nicht geklappt: '+errText(e).slice(0,120),5000);}
   }
-  return {html:html,after:function(){},add:add,open:open,exp:exp,setYear:function(y){Y=+y;render();},_guess:guess,_build:buildYear,_list:function(){return list;}};
+  return {html:html,after:function(){if(window.Remind)Remind.bind();},add:add,open:open,exp:exp,setYear:function(y){Y=+y;render();},_guess:guess,_build:buildYear,_list:function(){return list;}};
 })();
 
 /* =====================================================================

@@ -313,6 +313,42 @@ b.big{font:800 26px/1.1 var(--font-display)}
 #lock b{font:800 24px/1.2 var(--font-display)}
 #lock small{color:#c9c6c2;font-size:14.5px}
 #lock .btn{margin-top:10px}
+
+/* Zusatzfunktionen Teil 2 */
+#trv{position:fixed;inset:0;z-index:60;background:var(--bg);display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px)}
+.trbar{display:flex;gap:6px;flex-wrap:wrap;padding:2px 12px 8px}
+.trtxt p{margin:0;font-size:15.5px;line-height:1.5}
+.trtxt p small{display:block;color:var(--muted);font-size:13px;margin-top:3px;border-left:3px solid var(--line);padding-left:8px}
+.srow.dl{align-items:flex-start}
+.srow.dl .ctx{display:block;color:var(--muted);font-style:italic;margin-top:3px}
+#sheet input.auto,#sheet textarea.auto{background:var(--accent-soft);border-color:var(--accent)}
+#dlpill{flex:none;display:flex;align-items:center;gap:4px;background:var(--accent-soft);padding:4px 6px 4px 10px}
+#dlpill[hidden]{display:none}
+#dlpill .dlp{flex:1;min-width:0;display:flex;align-items:center;gap:8px;border:0;background:none;color:var(--fg);font-size:13.5px;text-align:left;padding:6px 0}
+#dlpill .dlp span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#dlpill .dlp svg{color:var(--accent);flex:none}
+#dlpill .ib{width:34px;height:34px}
+#live{position:fixed;inset:0;z-index:250;background:#000;color:#fff}
+#live video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#live .lvq{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#live .lvq polygon{fill:rgba(232,100,12,.18);stroke:#ff7a1a;stroke-width:3;stroke-linejoin:round}
+#live .lvtop{position:absolute;left:0;right:0;top:0;display:flex;align-items:center;gap:6px;padding:calc(8px + env(safe-area-inset-top,0px)) 10px 8px;background:linear-gradient(rgba(0,0,0,.6),transparent)}
+#live .lvtop .ib{color:#fff}
+#live .lvtop .ib.on{color:#ffd166}
+#live .lvh{flex:1;font-size:14px;font-weight:600;text-shadow:0 1px 3px #000}
+#live .chip{background:rgba(0,0,0,.35);color:#fff;border-color:rgba(255,255,255,.4)}
+#live .chip[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+#live .lvbot{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:space-between;padding:16px 22px calc(22px + env(safe-area-inset-bottom,0px));background:linear-gradient(transparent,rgba(0,0,0,.65))}
+#live .lvshot{width:74px;height:74px;border-radius:50%;border:5px solid #fff;background:var(--accent);box-shadow:0 0 0 3px rgba(0,0,0,.3)}
+#live .lvshot:active{transform:scale(.94)}
+#live .lvth{position:relative;width:58px;height:58px;border-radius:12px;border:2px solid #fff;background:#222;padding:0;overflow:hidden}
+#live .lvth img{width:100%;height:100%;object-fit:cover}
+#live .lvth img:not([src]){display:none}
+#live .lvth b{position:absolute;right:2px;bottom:2px;min-width:22px;height:22px;border-radius:11px;background:var(--accent);color:var(--accent-ink);font-size:13px;display:grid;place-items:center}
+#live .lvsys{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(112px + env(safe-area-inset-bottom,0px));border:0;background:rgba(0,0,0,.45);color:#ddd;border-radius:14px;padding:6px 12px;font-size:12.5px}
+#live .lvflash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none}
+#live .lvflash.on{animation:lvf .35s ease}
+@keyframes lvf{0%{opacity:.85}100%{opacity:0}}
 </style>
 </head>
 <body>
@@ -384,6 +420,10 @@ b.big{font:800 26px/1.1 var(--font-display)}
     <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 5v14l12-7z"/></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3"/></symbol>
     <symbol id="i-finger" viewBox="0 0 24 24"><path d="M7.5 5.5A8 8 0 0 1 20 12v1.5M4.5 9.5A8 8 0 0 0 4 12v3M12 8a4 4 0 0 1 4 4v2.5a6 6 0 0 1-1 3.3M8 12a4 4 0 0 1 .8-2.4M8 15.5a6 6 0 0 0 1.6 4M12 12v3a2 2 0 0 1-.4 1.2"/></symbol>
+    <symbol id="i-cal" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4M8 14h3"/></symbol>
+    <symbol id="i-trans" viewBox="0 0 24 24"><path d="M3 5h9M7.5 3v2M5 5c.6 3.2 2.8 5.8 6 7M10 5c-.7 3.6-3 6.4-6.5 8"/><path d="M12.5 21l4-10 4 10M14 17.5h5"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20.5c1.2-3.6 4.4-5.5 8-5.5s6.8 1.9 8 5.5"/></symbol>
+    <symbol id="i-light" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.3 1 2.1h5c0-.8.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></symbol>
     <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
   </defs>
 </svg>
@@ -450,5 +490,6 @@ b.big{font:800 26px/1.1 var(--font-display)}
 <script src="editor.js"></script>
 <script src="scan.js"></script>
 <script src="extra.js"></script>
+<script src="extra2.js"></script>
 </body>
 </html>

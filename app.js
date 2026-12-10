@@ -94,6 +94,7 @@ async function pickPdfs(multiple){
   return o;
 }
 async function pickImages(camera){
+  if(camera&&window.Live&&Live.ok()){var lr=await Live.run();if(lr!==false)return lr;}
   var fs=await fileInput('image/*',!camera,camera);var o=[];
   for(var j=0;j<fs.length;j++)o.push({bytes:new Uint8Array(await fs[j].arrayBuffer()),name:fs[j].name,type:fs[j].type});
   return o;
@@ -234,6 +235,8 @@ function render(){
       trow('t-cmp','compare','Zwei PDFs vergleichen','Unterschiede markieren, z. B. zwei Abrechnungen')+
       trow('t-read','speak','Vorlesen','Die PDF laut vorlesen lassen – auch Scans')+
       trow('t-bel','receipt','Belege-Mappe','Quittungen fürs Jahr sammeln – eine PDF für den Steuerberater')+
+      trow('t-redact','cover','Sicher schwärzen','IBAN, Steuer-ID, Geburtsdatum … vor dem Weitergeben entfernen')+
+      trow('t-trans','trans','Übersetzen','Fremdsprachige PDFs auf dem Handy übersetzen')+
       trow('t-sign','sign','Unterschreiben','Unterschrift einmal zeichnen, immer wieder einsetzen')+
       trow('t-form','form','Formular ausfüllen','Ausfüllbare PDF-Formulare bequem befüllen')+
       trow('t-ocr','ocr','Text erkennen (Scan)','Fotos und Scans durchsuchbar machen, Text ändern')+
@@ -296,7 +299,9 @@ async function toolImages(){
 async function toolPrint(){
   try{var fs=await pickPdfs(false);if(!fs.length)return;var f=fs[0];remember(f.bytes,{name:f.name,uri:f.uri,canWrite:f.canWrite});
     var n=0;if(!hasEncrypt(f.bytes)){try{var d=await pdfjsLib.getDocument(pdfOpts({data:f.bytes.slice()})).promise;n=d.numPages;d.destroy();}catch(e){}}
-    await printBytes(f.bytes,f.name,n);}catch(e){busy(false);toast('Drucken fehlgeschlagen: '+errText(e).slice(0,120),5000);}
+    if(window.PrintX){var pb=f.bytes;if(hasEncrypt(pb)){busy(true,'Datei wird entsperrt …');try{pb=(await Ed.unlock(pb,f.name,'')).bytes;}finally{busy(false);}try{n=(await PDFLib.PDFDocument.load(pb,{ignoreEncryption:true})).getPageCount();}catch(e){}}
+      if(n){await PrintX.go(pb,f.name,n,-1);return;}}
+    await printBytes(f.bytes,f.name,n);}catch(e){busy(false);if(errText(e)!=='abgebrochen')toast('Drucken fehlgeschlagen: '+errText(e).slice(0,120),5000);}
 }
 // Seiten als Bilder rendern (fuer Verkleinern und PDF zu Bildern)
 async function renderPagesJpeg(bytes,dpi,q,onP){
@@ -373,6 +378,9 @@ async function settingsSheet(){
     sAct('snips','text','Meine Textbausteine',(load('fp_snips',[]).length||'Noch keine')+(load('fp_snips',[]).length?' gespeichert':'')+' – Name, Adresse, Grußformel …')+
     (isNative()?sAct('pws','key','Gespeicherte PDF-Passwörter',(pwn.length?pwn.length+' gespeichert':'Noch keine')+' – geschützte PDFs öffnen automatisch'):'')+
     (window.Lock?Lock.row():'')+
+    sAct('me','user','Meine Daten','Name, Adresse … – Fox PDF füllt Formulare damit aus')+
+    sAct('backup','save','Sicherung','Alles in eine Datei sichern oder zurückholen'+(load('fp_bak',0)?' · zuletzt '+fdate(load('fp_bak',0)):' · noch nie gesichert'))+
+    (isNative()?'<label class="srow line"><div><b>Live-Kamera beim Scannen</b><br><small>Erkennt das Blatt und löst selbst aus</small></div><input type="checkbox" class="sw" id="swLive"'+(SET.liveCam!==false?' checked':'')+'></label>':'')+
     '<div class="srow line"><div><b>Nur mit Stift zeichnen</b><br><small>Für Tablets mit Stift: der Finger scrollt, nur der Stift malt</small></div><input type="checkbox" class="sw" id="swPen"'+(SET.stylus?' checked':'')+' aria-label="Nur mit Stift zeichnen"></div>'+
     (isNative()?sAct('upd','save','App-Update',(appVer?'Version '+appVer.code+' · ':'')+'Tippen zum Prüfen'+(upd?' · Neu: '+upd.ver:''))+
     '<div class="srow line"><div><b>Updates automatisch suchen</b><br><small>Die Installation bestätigst du selbst</small></div><input type="checkbox" class="sw" id="swUpd"'+(SET.autoUpd?' checked':'')+' aria-label="Updates automatisch suchen"></div>':'')+
@@ -381,6 +389,7 @@ async function settingsSheet(){
   var sw=$('#swUpd');if(sw)sw.addEventListener('change',function(){SET.autoUpd=sw.checked;saveSet();});
   var sp=$('#swPen');if(sp)sp.addEventListener('change',function(){SET.stylus=sp.checked;saveSet();});
   if(window.Lock)Lock.bind();
+  var sl=$('#swLive');if(sl)sl.addEventListener('change',function(){SET.liveCam=sl.checked;saveSet();});
 }
 async function pwItems(){var P=plug('FoxPdf');if(!P||!P.pwList)return [];try{return (await P.pwList()).items||[];}catch(e){return [];}}
 async function pwSheet2(){
@@ -503,8 +512,9 @@ async function takeShared(){
     busy(true,'Datei wird geladen …');
     var pdfs=[],imgs=[];
     for(var i=0;i<fs.length;i++){var f=fs[i],bytes=await readPath(f.path);
-      if(/pdf/i.test(f.type)||/\.pdf$/i.test(f.name))pdfs.push({bytes:bytes,name:f.name,uri:f.uri,canWrite:!!f.canWrite,pw:f.pw||'',mode:f.mode||'',from:f.from||'',ret:f.ret||''});else imgs.push({bytes:bytes,name:f.name,type:f.type});}
+      if(/pdf/i.test(f.type)||/\.pdf$/i.test(f.name))pdfs.push({bytes:bytes,name:f.name,uri:f.uri,canWrite:!!f.canWrite,pw:f.pw||'',mode:f.mode||'',from:f.from||'',ret:f.ret||'',year:f.year||''});else imgs.push({bytes:bytes,name:f.name,type:f.type});}
     busy(false);
+    if(pdfs.length&&pdfs[0].mode==='steuer'&&window.Tax){await Tax.importFrom(pdfs,pdfs[0].year);return true;}
     if(pdfs.length>1&&pdfs[0].mode==='compare'&&window.Cmp){await Cmp.run(pdfs[0],pdfs[1]);return true;}
     if(pdfs.length>1){
       var c=await ask(pdfs.length+' PDFs empfangen','',(pdfs.length===2&&window.Cmp?[{t:'Vergleichen (Unterschiede zeigen)',v:'cmp'}]:[]).concat([{t:'Zu einer PDF zusammenfügen',v:'merge',cls:'pri'},{t:'Nur die erste öffnen',v:'one'}]));

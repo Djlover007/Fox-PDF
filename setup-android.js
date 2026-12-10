@@ -23,7 +23,7 @@ const pkg = (fs.readFileSync(generated, 'utf8').match(/^\s*package\s+([\w.]+)\s*
 if (!pkg) fail('Paketname nicht lesbar');
 console.log('Android-Paket: ' + pkg);
 
-for (const f of ['MainActivity.java', 'PdfPlugin.java', 'UpdatePlugin.java']) {
+for (const f of ['MainActivity.java', 'PdfPlugin.java', 'UpdatePlugin.java', 'FoxReminder.java']) {
   const src = fs.readFileSync(f, 'utf8').replace(/^\s*package\s+[\w.]+\s*;/m, 'package ' + pkg + ';');
   fs.writeFileSync(path.join(dir, f), src);
   console.log('kopiert: ' + f);
@@ -36,7 +36,11 @@ const perms = [
   '<uses-permission android:name="android.permission.INTERNET" />',
   '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
   '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />',
-  '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />'
+  '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
+  '<uses-permission android:name="android.permission.CAMERA" />',
+  '<uses-feature android:name="android.hardware.camera" android:required="false" />',
+  '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+  '<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />'
 ];
 const missing = perms.filter(p => !xml.includes(p.match(/android:name="([^"]+)"/)[1]));
 if (missing.length) xml = xml.replace('</manifest>', missing.map(p => '    ' + p + '\n').join('') + '</manifest>');
@@ -86,6 +90,12 @@ if (!xml.includes('foxupdate')) {
     '    </provider>\n    </application>');
   console.log('Dateifreigabe eingetragen');
 }
+// Monatliche Belege-Erinnerung
+if (!xml.includes('.FoxReminder')) {
+  xml = xml.replace('</application>', '    <receiver android:name=".FoxReminder" android:exported="true">\n' +
+    '            <intent-filter>\n                <action android:name="android.intent.action.BOOT_COMPLETED" />\n                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />\n            </intent-filter>\n        </receiver>\n    </application>');
+  if (!xml.includes('.FoxReminder')) fail('Erinnerung nicht eingetragen');
+}
 // Schnellstart: lange auf das App-Symbol druecken
 if (!xml.includes('android.app.shortcuts')) {
   const xml3 = xml.replace(/(<activity[^>]*?android:name="\.MainActivity"[\s\S]*?)(<\/activity>)/,
@@ -127,6 +137,10 @@ for (const [id, short, long, d] of SC) {
     '  </shortcut>\n';
 }
 fs.writeFileSync(path.join(res, 'values', 'fox_shortcuts.xml'), strings + '</resources>\n');
+// kleines Symbol fuer die Benachrichtigung (nur Umriss, Android faerbt es selbst)
+fs.writeFileSync(path.join(res, 'drawable', 'fox_notify.xml'),
+  '<?xml version="1.0" encoding="utf-8"?>\n<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">\n' +
+  '  <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M6 3h12v18l-2-1.4-2 1.4-2-1.4-2 1.4-2-1.4L6 21z M9 8h6 M9 11.5h6 M9 15h3.5" />\n</vector>\n');
 fs.writeFileSync(path.join(res, 'xml', 'fox_shortcuts.xml'), sc + '</shortcuts>\n');
 
 // ---- Fester Signierschluessel (sonst lehnt Android jedes Update ab) ----
@@ -155,7 +169,10 @@ if (!g.includes('text-recognition')) {
     'dependencies {\n' +
     "    implementation 'com.google.mlkit:text-recognition:16.0.1'\n" +
     "    implementation 'com.tom-roush:pdfbox-android:2.0.27.0'\n" +
-    "    implementation 'androidx.biometric:biometric:1.1.0'\n");
+    "    implementation 'androidx.biometric:biometric:1.1.0'\n" +
+    "    implementation 'com.google.mlkit:barcode-scanning:17.3.0'\n" +
+    "    implementation 'com.google.mlkit:translate:17.0.3'\n" +
+    "    implementation 'com.google.mlkit:language-id:17.0.6'\n");
   if (g2 === g) fail('dependencies { } in build.gradle nicht gefunden');
   g = g2;
   console.log('Texterkennung und Passwortschutz eingetragen');
